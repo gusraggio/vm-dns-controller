@@ -23,7 +23,8 @@ func OptedIn(vm *kubevirtv1.VirtualMachine) bool {
 	return vm.Labels[OptInLabel] == "true"
 }
 
-// NormalizeZone lowercases the zone, drops one trailing dot and checks that every label is a DNS-1123 label.
+// NormalizeZone lowercases the zone, drops one trailing dot and checks that every label is a DNS-1123 label and
+// that the ExternalDNS planner keeps the zone as it is.
 func NormalizeZone(zone string) (string, error) {
 	// Check ASCII before lowercasing: strings.ToLower maps U+212A (Kelvin sign) to "k".
 	if !isASCII(zone) {
@@ -41,6 +42,10 @@ func NormalizeZone(zone string) (string, error) {
 		if errs := validation.IsDNS1123Label(label); len(errs) > 0 {
 			return "", fmt.Errorf("zone %q has an invalid label %q: %s", zone, label, strings.Join(errs, "; "))
 		}
+	}
+	// FQDN would reject every name in a zone that the planner reads as other text.
+	if n, _ := plannerIDNA.ToASCII(z); n != z {
+		return "", fmt.Errorf("zone %q is not a valid IDNA name: ExternalDNS would read it as %q", zone, n)
 	}
 	return z, nil
 }

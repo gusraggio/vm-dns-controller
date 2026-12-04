@@ -59,6 +59,11 @@ func TestNormalizeZone(t *testing.T) {
 		{name: "non-ASCII", zone: "vmé.example.com", wantErr: "must be ASCII"},
 		// strings.ToLower("K") is "k": a lowercase pass first would turn this into a valid zone.
 		{name: "Kelvin sign", zone: "vmsK.example.com", wantErr: "must be ASCII"},
+		// A DNS-1123 label, but not valid IDNA: FQDN would reject every name in the zone.
+		{name: "xn-- label that is not valid IDNA", zone: "xn--h09b.example.com", wantErr: "not a valid IDNA name"},
+		{name: "xn-- label that is valid IDNA", zone: "xn--mnchen-3ya.example.com", want: "xn--mnchen-3ya.example.com"},
+		// ToASCII reports "--" in positions 3 and 4 as an error, but returns the name unchanged.
+		{name: "double hyphen", zone: "vm--01.example.com", want: "vm--01.example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
