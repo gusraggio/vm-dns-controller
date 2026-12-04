@@ -34,7 +34,7 @@ spec:
         - name: {{ .Chart.Name }}
           args:
           - --zone={{ required "zone is required: set it to the DNS zone of the VM records, for example vms.dc1.example.com" .Values.zone }}
-          - --record-ttl={{ .Values.recordTTL }}
+          - --record-ttl={{ int64 .Values.recordTTL }}
           - --http-address=:{{ .Values.service.metricsPort }}
           {{- if .Values.sources.staticIP }}
           - --static-ip-source

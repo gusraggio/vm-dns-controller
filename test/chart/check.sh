@@ -58,3 +58,8 @@ check "no write verbs on kubevirt.io, network.harvesterhci.io or kubeovn.io" \
 check "get and update only on the vm-dns-controller Lease" \
   '[.[] | select(.kind == "Role") | .rules[] | select(.resources | index("leases"))
     | .verbs == ["create"] or .resourceNames == ["vm-dns-controller"]] | length > 0 and all'
+
+# A values file, as the add-on valuesContent is, parses numbers as float64: a large TTL must not render as 2.147483647e+09.
+printf 'zone: %s\nrecordTTL: 2147483647\n' "$ZONE" | helm template x "$CHART" -f - | grep -q -- '--record-ttl=2147483647$' \
+  || { echo "FAIL: recordTTL 2147483647 from a values file does not render as an integer" >&2; exit 1; }
+echo "ok: recordTTL from a values file renders as an integer"
