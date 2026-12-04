@@ -379,7 +379,7 @@ func NewEndpointCollector(eps ctldnsv1alpha1.DNSEndpointCache, vms ctlkubevirtv1
 
 ### 5.4 One related-resource watch per type
 
-A single resolver with a type switch does not work. `relatedresource.Watch` passes the same resolver to every watched controller [Code] harvester@e8653cce7 vendor/github.com/rancher/wrangler/v3/pkg/relatedresource/changeset.go:52-56. When the key is no longer in the cache, lasso calls the generic handler with `obj == nil` (vendor/github.com/rancher/lasso/pkg/controller/controller.go:239-249). In that case the resolver receives only `(namespace, name)` (changeset.go:58-71,92-95) and cannot know which type the key came from. In a type switch, `nil` falls to the default and returns nothing, as in Harvester's own resolvers (pkg/controller/master/upgrade/register.go:37-41, pkg/controller/master/addon/helmchart.go:18-19). So there is one `Watch` per type, each with its own resolver, as Harvester does with one `Watch` per resolver (upgrade/register.go:253, addon/addon.go:61):
+A single resolver with a type switch does not work. `relatedresource.Watch` passes the same resolver to every watched controller [Code] harvester@e8653cce7 vendor/github.com/rancher/wrangler/v3/pkg/relatedresource/changeset.go:51-55. When the key is no longer in the cache, lasso calls the generic handler with `obj == nil` (vendor/github.com/rancher/lasso/pkg/controller/controller.go:239-249). In that case the resolver receives only `(namespace, name)` (changeset.go:58-71,92-95) and cannot know which type the key came from. In a type switch, `nil` falls to the default and returns nothing, as in Harvester's own resolvers (pkg/controller/master/upgrade/register.go:37-41, pkg/controller/master/addon/helmchart.go:18-19). So there is one `Watch` per type, each with its own resolver, as Harvester does with one `Watch` per resolver (upgrade/register.go:253, addon/addon.go:61):
 
 ```go
 relatedresource.Watch(ctx, "vm-dns-from-vmi", h.resolveByName, vms, vmis)
@@ -541,7 +541,7 @@ Consequences:
 - **Why `ConflictRecheck` is needed** (5 min). wrangler does not deliver the old object.
   - If the copy removes the name with an Update, the resolver only sees the new object and cannot requeue the victim.
   - If the copy is deleted, the victim is requeued at once, through `FQDNsOf` of the deleted object. If the tombstone was lost, `ConflictRecheck` covers it.
-  - A multi-claimant design of the kind this one replaces uses three scheduled waits; only this one remains (the minutes-scale one before a foreign claim). The two moderate-delay waits disappear because nobody else can claim the name (§7.1). One of them would wait for the GC and cover a tombstone that `relatedresource` discards. Here, the deletion of `vm-<name>` reaches `resolveEndpoint` by name even if the tombstone is lost (§5.4). Separately, there is the `AgentGrace` wait (§10.3). In total, two scheduled waits.
+  - It is the only wait before a foreign claim, on the scale of minutes. No wait for another VM to release a name is needed, because nobody else can claim it (§7.1). No wait for the GC is needed either: the deletion of `vm-<name>` reaches `resolveEndpoint` by name even if the tombstone is lost (§5.4). Separately, there is the `AgentGrace` wait (§10.3). In total, two scheduled waits.
 - **Residual window, documented.** A labeled copy created at the same instant as our Create stays merged by ExternalDNS until someone deletes it. The Warning and the gauges make it visible.
 - **Not a security boundary.** Whoever can create DNSEndpoints with our label publishes what they want. RBAC governs that (N21): the README says not to give tenants write permission on `dnsendpoints`.
 
@@ -853,7 +853,7 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 |---|---|
 | Name override through the `dns.harvesterhci.io/hostname` annotation, with winner election and retries | It reintroduces collisions inside the namespace, and with them the winner, the peers, the holders, the moderate-delay waits, the fan-out and the defect of the loser that waits forever. The retry was a fixed 10 s without backoff, also for a foreign claim, where a wait of minutes is needed. Nobody asked for it |
 | Holders found with a per-namespace `List` on every pass, plus a 10 s `BlockedRetry` | O(N) per pass, does not see other namespaces, and repeats the scan forever for a foreign claim. The cluster-wide `byFQDN` index stays |
-| A single `relatedresource` resolver with a type switch | `Watch` passes the same resolver to all watched controllers (changeset.go:52-56), and lasso calls the handler with `obj == nil` when the key is not in the cache (controller.go:239-249, sharedhandler.go:80-98). With a single type switch, `nil` returned nothing, so the `nil` path did not cover lost tombstones. With one resolver per type it does for VMI, vmnetcfg and `vm-<name>`. It does not for the IP, which is cluster-scoped and whose name is not parsed, or for the C3 victim, which `ConflictRecheck` covers (§5.4) |
+| A single `relatedresource` resolver with a type switch | `Watch` passes the same resolver to all watched controllers (changeset.go:51-55), and lasso calls the handler with `obj == nil` when the key is not in the cache (controller.go:239-249, sharedhandler.go:80-98). With a single type switch, `nil` returned nothing, so the `nil` path did not cover lost tombstones. With one resolver per type it does for VMI, vmnetcfg and `vm-<name>`. It does not for the IP, which is cluster-scoped and whose name is not parsed, or for the C3 victim, which `ConflictRecheck` covers (§5.4) |
 | Normalizing MACs on the vmnetcfg side | vm-dhcp stores the lease under the literal string (vmnetcfg/controller.go:204, ippool.go:44, dhcp.go:130) and looks up each request by `ClientHWAddr.String()` (dhcp.go:206-209). Canonicalizing that side published an IP the guest never receives and hid the agent's IP. Kube-OVN keeps `CanonicalMAC` on both ends (§6.4) |
 | Discovery by group-version | The installer always creates the ManagedChart `kubeovn-operator-crd` (cos.go:754-771), whose only CRD is `configurations.kubeovn.io` in `kubeovn.io/v1` (crd.yaml:7-17,1310). With a per-GV check, `KubeOVNIP` was true without `ips.kubeovn.io` and `Start` hung. In harvester/charts@e082426, `network.harvesterhci.io/v1alpha1` is served only by the two vm-dhcp CRDs (the harvester-network-controller CRDs are in v1beta1), so there the GV was enough, but the rule is the same for all three (§5.1) |
 | Deleting the record on `deletionTimestamp` also with `--cascade=orphan` | Step 2 used to delete it if it ran before the GC, against the documented `--cascade=orphan` semantics. Now `Decide` returns `None` with the `orphan` finalizer even if the object is ours, and the GC leaves it orphaned (§6.2). This honors `--cascade=orphan` and still deletes promptly when core finalizers retain a VM. If the VM cache runs ahead of the DNSEndpoint cache, the Delete resourceVersion precondition gives 409 |
@@ -864,12 +864,13 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 | `--ttl 0` to omit the TTL | The explicit TTL prevents ExternalDNS from using TTL 0 and prevents different TTLs on the same name |
 | `harvesterhci.io/vmName` label | The object name already gives the VM key |
 | Core with its own structs (`VMFacts`, `Observation`) | A conversion layer without benefit: depguard already keeps clients out of `pkg/dns`, and the kubevirt.io/api types are data |
-| Fallback MAC from the VMI status | It skips the `harvesterhci.io/mac-address` annotation, which is vm-dhcp's source before the first boot |
-| A provisional "generous" memory limit | It is still an unmeasured number |
-| Running the 1k/10k test before publishing the experimental release | The add-ons HEP does not require it for that stage; it stays a requirement for preview |
+| Fallback MAC from the VMI status | It skips the `harvesterhci.io/mac-address` annotation, which holds the MACs Harvester copied from the VMI status once it was Running [Code] harvester@e8653cce7 pkg/controller/master/virtualmachine/vmi_network_controller.go:20-96 and which vm-dhcp reads when the spec MAC is empty |
+| 128Mi memory limit | [Lab] Peak RSS was 168 MiB at 5,000 halted VMs and 266 MiB at 10,000 (§12) |
+| 512Mi memory limit | Below the estimate for 10,000 running VMs, 500 to 600 MiB (§3), so the controller would be OOMKilled at the stated target |
+| Running the full 1k/10k test, with running VMs, before publishing the experimental release | The add-ons HEP does not require it for that stage; it stays a requirement for preview |
 | Optional ServiceMonitor | Harvester's vm-dhcp does not ship one. It can be added later, conditional on `monitoring.coreos.com/v1` existing |
 | Forcing `os.Exit(1)` before cancelling the context | It skips `ReleaseOnCancel` (leader.go:128) and the new pod waits for the Lease to expire |
-| Setting `CATTLE_PROMETHEUS_METRICS=true` in the chart and keeping the default registry | The process uses its own registry, and the variable calls the same registration function on `prometheus.DefaultRegisterer` (register.go:12-16,24-41). The own registry costs one call plus the Go and process collectors |
+| Setting `CATTLE_PROMETHEUS_METRICS=true` in the chart and keeping the default registry | The process uses its own registry, and the variable calls the same registration function on `prometheus.DefaultRegisterer` (register.go:13-17,23-41). The own registry costs one call plus the Go and process collectors |
 | Exporting the collector series at 0 until the cache syncs | A 0 without a cache asserts "no orphans" without knowing it, and adds a late `Bind` (§10.2) |
 | Exporting `vmdns_source_enabled` at 0 before the gate | It would say "not served" without having asked discovery |
 | Declaring that the `vmdns_*` series appear only after the gate | It extended the deviation to all series and left a pod that waits for the DNSEndpoint CRD without `vmdns_*`, which can last if ExternalDNS is installed later |
@@ -887,7 +888,6 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 | The FQDN index over DNSEndpoints only includes labeled objects, because `--label-filter` is required | §5.3, §7.2 C4 |
 | Events per transition, remembered in memory, instead of on every reconcile | §10.1 |
 | Fifth reason, `DNSEndpointRejected` | §6.5, §10.1 |
-| No memory limit until the 1k/10k test | §3 |
 | e2e on a Harvester cluster and scale test outside the experimental MVP (requirement for preview) | §3, §12 |
 | No cluster test suite in CI: the planned k3d checks ran once by hand on a test cluster | §3, §12 |
 | `NoIPSource` also for an opted-in VM without a Multus NIC | §10.3 |
@@ -898,7 +898,7 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 
 The per-type record gauge (`vmdns_records{type}`) and real VMI fixtures follow common practice; they are not deviations. The N/N+1 CI matrix would too, but it does not exist yet (§12).
 
-**Machinery this design does not need:** the index from claimed FQDN to VMs and LBs, the total order, the winner and the fan-out (§7.1); two of the three `EnqueueAfter` delays of a multi-claimant design (`ConflictRecheck` remains, and separately `AgentGrace`); the LB controller and the ranking across kinds; the metric of names waiting, because that wait cannot happen; the `harvesterhci.io/vmName` label; the N6 webhook.
+**Machinery this design does not need:** the index from claimed FQDN to VMs and LBs, the total order, the winner and the fan-out (§7.1); the `EnqueueAfter` delays that would wait for another VM to release a name or for the GC (`ConflictRecheck` remains, and separately `AgentGrace`); the LB controller and the ranking across kinds; the metric of names waiting, because that wait cannot happen; the `harvesterhci.io/vmName` label; the N6 webhook.
 
 ### 14.3 Defects this design avoids
 
