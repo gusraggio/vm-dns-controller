@@ -70,6 +70,46 @@ tests:
       exp_annotations:
         summary: vm-dns-controller has pending work and no successful reconcile for 15 minutes.
 
+# A pod that passed the discovery gate but never won the Lease, or a leader stuck in its initial
+# cache sync, has no workqueue and no DNSEndpoint collector: the reconcile alerts cannot see it.
+- name: controllers that never start fire
+  interval: 1m
+  input_series:
+  - series: 'vmdns_source_enabled{job="harvester-vm-dns-controller",source="static"}'
+    values: '0x40'
+  - series: 'vmdns_last_successful_reconcile_timestamp_seconds{job="harvester-vm-dns-controller"}'
+    values: '0x40'
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: VMDNSControllerNotStarted
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: VMDNSControllerNotStarted
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: The DNSEndpoint API is served, but no vm-dns-controller pod has started its controllers for 15 minutes. Check the Lease vm-dns-controller in kube-system and the RBAC on the watched resources.
+  - eval_time: 20m
+    alertname: VMDNSControllerNoRecentReconcile
+    exp_alerts: []
+
+# During a rollout the new pod passes the gate before the old leader goes away; the standby
+# has no collector, but the leader has one.
+- name: a leader with the collector next to a standby does not fire
+  interval: 1m
+  input_series:
+  - series: 'vmdns_source_enabled{job="harvester-vm-dns-controller",pod="a",source="static"}'
+    values: '0x40'
+  - series: 'vmdns_source_enabled{job="harvester-vm-dns-controller",pod="b",source="static"}'
+    values: '0x40'
+  - series: 'vmdns_dnsendpoints{job="harvester-vm-dns-controller",pod="a",state="managed"}'
+    values: '0x40'
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: VMDNSControllerNotStarted
+    exp_alerts: []
+
 - name: long-running worker fires
   interval: 1m
   input_series:

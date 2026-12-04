@@ -64,3 +64,13 @@ groups:
       severity: warning
     annotations:
       summary: vm-dns-controller has pending work and no successful reconcile for 15 minutes.
+  - alert: VMDNSControllerNotStarted
+    expr: |
+      count(vmdns_source_enabled{job="harvester-vm-dns-controller"})
+        unless on ()
+      count(vmdns_dnsendpoints{job="harvester-vm-dns-controller"})
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: The DNSEndpoint API is served, but no vm-dns-controller pod has started its controllers for 15 minutes. Check the Lease vm-dns-controller in kube-system and the RBAC on the watched resources.
