@@ -216,8 +216,8 @@ func TestWaitForDNSEndpoint_EndsOnlyWithTheContext(t *testing.T) {
 	assert.ErrorIs(t, await(t, done), context.Canceled)
 }
 
-// A context that has ended is a shutdown, not a discovery failure: the gate does not pass and warns about nothing.
-func TestWaitForDNSEndpoint_NeverPassesOnAnEndedContext(t *testing.T) {
+// A context that has ended is a stop, not a discovery failure: the gate returns its error and warns about nothing.
+func TestWaitForDNSEndpoint_AnEndedContextIsNotADiscoveryFailure(t *testing.T) {
 	api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
 	logs := captureLogs(t)
 	ctx, cancel := context.WithCancel(context.Background())
