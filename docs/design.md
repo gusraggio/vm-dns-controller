@@ -81,12 +81,12 @@ cmd/controller/{main.go,root.go,run.go}    cobra flags, rest.Config, discovery g
 pkg/apis/externaldns.k8s.io/v1alpha1/      FULL COPY: DNSEndpoint, Spec, Status, Endpoint and the types of their fields (Apache-2.0 + NOTICE)
 pkg/apis/network.harvesterhci.io/v1alpha1/ READ-ONLY mirror of VirtualMachineNetworkConfig (only the fields that are read)
 pkg/apis/kubeovn.io/v1/                    READ-ONLY mirror of IP (cluster-scoped)
-pkg/codegen/main.go                        wrangler controllergen: kubevirt.io/v1 VM and VMI, plus the three groups above
+pkg/codegen/{main.go,cleanup/}             wrangler controllergen: kubevirt.io/v1 VM and VMI, plus the three groups above
 pkg/generated/...                          generated controllers, caches and clients
 pkg/config/{context.go,discovery.go}       Management (factories, NewRecorder, Register, Start) and discovery
 pkg/controller/setup.go                    RegisterFuncList = {vm.Register}
 pkg/controller/vm/{controller.go,resolve.go,*_test.go}  the only controller (I/O shell)
-pkg/dns/{decide.go,name.go,address.go,endpoint.go,ownership.go,*_test.go}  pure core
+pkg/dns/{types.go,decide.go,name.go,address.go,endpoint.go,ownership.go,*_test.go}  pure core
 pkg/metrics/{metrics.go,collector.go}      per-key state, event gate, vmdns_* collectors
 pkg/server/http.go                         /healthz, /readyz, /metrics
 chart/                                     development copy of the Helm chart
