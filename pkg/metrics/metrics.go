@@ -5,10 +5,9 @@ import (
 	"sync"
 	"time"
 
-	lassometrics "github.com/rancher/lasso/pkg/metrics"
-
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
+	lassometrics "github.com/rancher/lasso/pkg/metrics"
 
 	"github.com/gusraggio/vm-dns-controller/pkg/dns"
 )
