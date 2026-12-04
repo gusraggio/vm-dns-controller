@@ -4,6 +4,8 @@ The VM DNS controller publishes a DNS name for each opted-in virtual machine on 
 
 The controller does not run a DNS server and never talks to one. It runs as the `harvester-vm-dns-controller` add-on, packaged as a Helm chart in `chart/`.
 
+<p align="center"><img src="docs/images/overview.svg" alt="Label a VM and its name shows up in your DNS: the record is updated when the IP changes and removed when the VM loses its IP, is deleted or loses the label." width="900"></p>
+
 - [Status](#status)
 - [How it works](#how-it-works)
 - [IP sources and limits](#ip-sources-and-limits)
