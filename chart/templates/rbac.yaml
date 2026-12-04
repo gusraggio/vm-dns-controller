@@ -40,9 +40,14 @@ metadata:
   name: {{ include "harvester-vm-dns-controller.name" . }}-lease-manager
   namespace: kube-system
 rules:
+# resourceNames cannot restrict create, so create gets its own rule.
 - apiGroups: [ "coordination.k8s.io" ]
   resources: [ "leases" ]
-  verbs: [ "get", "create", "update" ]
+  verbs: [ "create" ]
+- apiGroups: [ "coordination.k8s.io" ]
+  resources: [ "leases" ]
+  resourceNames: [ "vm-dns-controller" ]
+  verbs: [ "get", "update" ]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

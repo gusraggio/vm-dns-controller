@@ -52,3 +52,9 @@ check "no write verbs on kubevirt.io, network.harvesterhci.io or kubeovn.io" \
   '[.[] | select(.kind == "ClusterRole" or .kind == "Role") | .rules[]
     | select(any(.apiGroups[]; . == "*" or . == "kubevirt.io" or . == "network.harvesterhci.io" or . == "kubeovn.io"))
     | select(any(.verbs[]; IN("create", "update", "patch", "delete", "deletecollection", "*")))] | length == 0'
+
+# Leader election only reads and renews the Lease vm-dns-controller; the other Leases in kube-system
+# belong to kube-scheduler, kube-controller-manager and others.
+check "get and update only on the vm-dns-controller Lease" \
+  '[.[] | select(.kind == "Role") | .rules[] | select(.resources | index("leases"))
+    | .verbs == ["create"] or .resourceNames == ["vm-dns-controller"]] | length > 0 and all'
