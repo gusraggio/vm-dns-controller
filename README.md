@@ -121,7 +121,7 @@ helm upgrade --install harvester-vm-dns-controller ./chart \
   --set zone=vms.dc1.example.com
 ```
 
-The default image is `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head`, for amd64 and arm64. CI publishes it after every job passes: `main-head` from each push to `main`, and a tag of the same name from each `v*` git tag. Pull requests never publish. Set `image.tag` to a git tag to pin a release.
+The default image is `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head`, for amd64 and arm64. CI publishes it after every job passes: `main-head` from the latest push to `main` (a newer push cancels the older run), and a tag of the same name from each `v*` git tag. Pull requests and forks never publish. Set `image.tag` to a git tag to pin a release.
 
 To run your own build, `make package` builds the image for the host architecture and prints the tag to push: `<branch>-head`, with any `/` in the branch name replaced by `-`, or the git tag on a clean tagged commit. Push it and point the chart at it:
 
@@ -384,11 +384,11 @@ make validate-ci   # go generate and go mod tidy must leave the tracked files un
 make test          # go test ./...
 make test-envtest  # tests against a real kube-apiserver
 make build         # binaries for amd64 and arm64 into bin/
-make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head (or the git tag) for the host architecture; REPO sets the registry
+make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head (or the git tag) for the host architecture; REPO sets the registry and namespace (default ghcr.io/gusraggio)
 make ci            # validate, validate-ci, build and test
 ```
 
-The image, `package/Dockerfile`, copies the static binary from `bin/` onto `registry.suse.com/bci/bci-busybox:16.1` and runs it as user 65532. It has no `RUN` step, so `docker buildx build --platform linux/amd64,linux/arm64` needs no emulation.
+The image, `package/Dockerfile`, copies the static binary from `bin/` onto `registry.suse.com/bci/bci-busybox:16.1` and runs it as user 65532. It has no `RUN` step, so a buildx build for both platforms needs no emulation.
 
 Regenerate the code with Go 1.26, for example `GOTOOLCHAIN=go1.26.4 go generate`, then run `go mod tidy`. A newer Go deletes most of the generated code without an error. `make validate-ci` runs both in the builder image and fails if they change a tracked file.
 
