@@ -655,6 +655,37 @@ func TestOnChange_ClaimantsExcludeTheCurrentObject(t *testing.T) {
 	assert.Empty(t, in.Claimants, "our own object publishes the name and is not a conflict")
 }
 
+// A labeled object in another namespace can have the name of ours, vm-web01. It still claims the FQDN: a filter
+// on the name alone would let the VM take or keep the name without a conflict.
+func TestOnChange_ASameNamedObjectInAnotherNamespaceIsAClaimant(t *testing.T) {
+	sameName := func() *dnsv1alpha1.DNSEndpoint {
+		c := copyOf()
+		c.Name = "vm-" + testName
+		return c
+	}
+	for _, tc := range []struct {
+		name    string
+		objs    []runtime.Object
+		outcome string
+	}{
+		{"we publish the name", []runtime.Object{testVMI("10.0.2.1"), ours("10.0.2.1"), sameName()}, "kept"},
+		{"we do not", []runtime.Object{testVMI("10.0.2.1"), sameName()}, "not published"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newHarness(t, tc.objs...)
+
+			require.NoError(t, x.reconcile(testVM()))
+
+			assert.Empty(t, x.writes())
+			assert.Equal(t, 1.0, x.vms(dns.NameConflict))
+			assert.Equal(t, []fakecontroller.Enqueue{{Namespace: testNS, Name: testName, After: recheck}}, x.vmc.Calls())
+			events := x.events()
+			require.Len(t, events, 1)
+			assert.Contains(t, events[0], tc.outcome)
+		})
+	}
+}
+
 func TestInputs_ReadFromTheCaches(t *testing.T) {
 	ip := &kubeovnv1.IP{
 		ObjectMeta: metav1.ObjectMeta{Name: "web01.prod.net1"},
