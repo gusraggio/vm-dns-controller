@@ -175,3 +175,8 @@ jobs:
         labels: |
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.created=${{ github.event.head_commit.timestamp }}
+        # For a multi-arch image the ghcr.io package page reads these from the index, not from the labels.
+        annotations: |
+          index:org.opencontainers.image.description=Publishes a DNS name for each opted-in Harvester VM through ExternalDNS
+          index:org.opencontainers.image.source=https://github.com/gusraggio/vm-dns-controller
+          index:org.opencontainers.image.licenses=Apache-2.0
