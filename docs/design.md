@@ -1,0 +1,879 @@
+# VM-DNS controller for Harvester: design
+
+Status: design, 2026-12-03. Nothing is implemented or tested.
+
+Each departure from a common controller practice carries the marker **Deviation** with its reason (summary in §14.2). Evidence: [Code] repo@commit path:lines, [Doc] URL, [Inference]. Commits read: harvester/harvester@e8653cce7 (local master, 2026-12-01; vendors wrangler v3.3.5, lasso v0.2.5, kube-ovn v1.14.10 and kubevirt.io/api v1.9.0, go.mod:19,84,100,109,146) and harvester/vm-dhcp-controller@a04e7de. Other citations name their commit inline or in the section where they first appear.
+
+## 0. Fixed decisions
+
+| # | Decision (not reopened) | Where it applies |
+|---|---|---|
+| F1 | New standalone add-on, with its own repo, `stage: experimental` and `enabled: false` | §3 |
+| F2 | The output is the ExternalDNS `DNSEndpoint` (`externaldns.k8s.io/v1alpha1`) | It is the only type written (§9) |
+| F3 | The user installs and configures ExternalDNS | The chart ships neither ExternalDNS nor the CRD. The README requires a configuration (§11.3) |
+| F4 | No DNS server of our own | The controller never talks to a DNS server |
+| F5 | A VM's record exists while the VM has an IP from some source | Lifecycle in §6.3 |
+| F6 | The controller does not handle LBs, neither in the MVP nor as a stage-2 extension. VM LBs stay with the Service + ExternalDNS (`--source=service`, name of choice with load-balancer-harvester#249); guest cluster LBs stay with the guest's ExternalDNS | §2 |
+
+Two more decisions are also treated as fixed: wrangler v3 + lasso, and the name `<name>.<namespace>.<zone>`.
+
+## 1. Summary
+
+1. One controller with wrangler v3 and lasso, and a single queue keyed by the VirtualMachine `ns/name`. Events from VMI, vmnetcfg, `ips.kubeovn.io` and DNSEndpoint only enqueue VM keys.
+2. To opt in, the VM carries the label `dns.harvesterhci.io/register: "true"` in its metadata.
+3. Each VM has exactly one name, `<metadata.name>.<namespace>.<zone>`, with one zone per cluster. If the VM name is not a DNS-1123 label, it is rejected with a Warning instead of being sanitized. There are no overrides.
+4. That mapping is injective: two of our objects never claim the same FQDN. So the design needs no claims index, no total order, no moderate-delay waits and no fan-out. Only conflicts with foreign objects remain, and their rule is "never take, never release". Two scheduled waits remain: `ConflictRecheck` for a foreign claim and `AgentGrace` for N17 (§7.3).
+5. The output is a DNSEndpoint `vm-<name>` in the VM's namespace. It carries the label `dns.harvesterhci.io/managed-by=vm-dns-controller` and a controller ownerRef to the VM. It has only A and AAAA records. The controller never writes status.
+6. IPs are taken per Multus NIC, with this precedence: vmnetcfg, then `ips.kubeovn.io`, then the VMI (IPv4 only), and last the `static-ip` annotation (off by default).
+7. When the VM is deleted, the reconcile deletes the record as soon as it sees the `deletionTimestamp`: KubeVirt and core retain every VM with finalizers, so almost every deletion goes through that state [Code] kubevirt@c3d19093 pkg/virt-controller/watch/vm/vm.go:3259-3277. The GC deletes it through the ownerRef only if the controller is down or the VM disappears earlier. With `--cascade=orphan` nobody deletes it, and it stays orphaned on purpose (§8.2). In every other case (no IP, no opt-in) the reconcile deletes it. There are no finalizers and no `OnRemove`.
+8. All decisions live in a pure core, `dns.Decide(Config, Inputs) Result`. The shell reads caches and makes at most one write per pass.
+9. LBs are out of scope. VM-type LBs are named with load-balancer-harvester#249 plus `--source=service`, and guest cluster LBs with the guest's own ExternalDNS.
+10. Notices are a Warning on the VM when its state changes, and gauges without per-VM labels (also for orphaned DNSEndpoints). N17 is reported after a grace period, and only if the VMI never saw an agent.
+
+## Gap identifiers
+
+The document uses short codes for known gaps and topics.
+
+| Code | Meaning in this document |
+|---|---|
+| N1 | Address selection: which IP sources apply to a VM NIC, and their fixed precedence (§6.4) |
+| N6 | An admission webhook or zone CRD that would check namespace-to-suffix assignments. This design has none (§2.3, §13) |
+| N8 | The support bundle should have the VM namespaces added to `support-bundle-namespaces` (§3) |
+| N17 | A NIC on a VLAN with external DHCP or a static IP and no guest agent. No source has the address, so it cannot be resolved, only reported (§10.3) |
+| N18 | Load balancers of guest clusters. Harvester has no Service for them, and the guest's own ExternalDNS names them (§2.2) |
+| N20 | Restoring or cloning a VM (§13) |
+| N21 | RBAC on `dnsendpoints`: whoever can create DNSEndpoints with our label publishes what they want (§7.3, §13) |
+| N27 | Manual records and the CNAME, TXT and SRV record types (§2.3) |
+| N28 | One zone per cluster and a distinct `--txt-owner-id` per ExternalDNS instance, so that two clusters do not collide silently (§7.2, §13) |
+
+## 2. Scope and non-goals
+
+### 2.1 Scope
+- A and AAAA records for opted-in VMs, from four IP sources (§6.4).
+- Conflicts with foreign objects, cleanup, events, metrics, RBAC, chart, add-on directory and tests.
+
+### 2.2 LoadBalancers are out of scope
+
+| Case | Decision | Reason |
+|---|---|---|
+| LB `workloadType: vm` | Out. It is named by https://github.com/harvester/load-balancer-harvester/pull/249 (`spec.serviceTemplate`, open) and ExternalDNS with `--source=service` | A second path would give the same LB name two owners. ExternalDNS neither merges different sources nor warns: `multiSource` concatenates and the planner keeps only one of them [Code] kubernetes-sigs/external-dns@c40894ac source/wrappers/multisource.go:38-51, plan/conflict.go:39-56. The maintainer review on that PR chose the Service path: "Let's start from the simplified solution" (https://github.com/harvester/load-balancer-harvester/pull/249#issuecomment-7351857255) |
+| Guest cluster LB (N18) | Out | Harvester has no Service for these LBs. The guest cluster owns the Service, the hostname and almost always the zone, and its own ExternalDNS names them (KB https://github.com/harvester/harvesterhci.io/pull/124) |
+
+- **What this saves:** the second controller, the `lb-` prefix, the ranking across kinds (an open decision), the LB cache and RBAC, and the question of VIPs on VLAN (https://github.com/harvester/harvester/issues/9479).
+- **Cost:** the two paths do not see each other; an LB hostname inside the VM zone would collide without notice. Configuration prevents it (§11.3). If #249 does not land, LBs stay with the KB (annotations on the Service), also outside this add-on.
+
+### 2.3 MVP non-goals
+- LBs (2.2), including N18. Name overrides (annotation or `spec.hostname`), wildcards, per-VM TTL, per-namespace or per-network zones, per-NIC names, NIC selection.
+- Manual records, CNAME, TXT and SRV (N27). PTR: the ExternalDNS provider derives them (for example `--rfc2136-create-ptr`), with the limit of overlapping VPC IPs (§6.4).
+- AAAA from the guest agent: SLAAC temporary addresses rotate.
+- Keeping the last IP during a restart: it contradicts F5; it is the first option to revisit if reports arrive (§13).
+- Per-namespace opt-in or opt-in by default. Admission webhook or zone CRD (N6): names are confined by construction and there is nothing to admit (§7.1).
+- Status, conditions or annotations as an error channel; UI. Installing ExternalDNS or the CRD; a DNS server of our own; talking to DNS.
+- Learning IPs without an agent. Sharing a zone between clusters; several active replicas.
+- Adding at runtime the cache of a CRD that appears later: the process restarts (§5.1).
+
+## 3. Repo and add-on layout
+
+The repo is `github.com/gusraggio/vm-dns-controller`, Apache-2.0. It copies the vm-dhcp-controller layout: `cmd/controller`, `pkg/config` and `pkg/controller/setup.go` with `RegisterFuncList` [Code] harvester/vm-dhcp-controller@a04e7de pkg/controller/setup.go:14-18, cmd/controller/run.go:80.
+
+```
+cmd/controller/{main.go,root.go,run.go}    cobra flags, rest.Config, discovery gate, HTTP, leader.RunOrDie
+pkg/apis/externaldns.k8s.io/v1alpha1/      FULL COPY: DNSEndpoint, Spec, Status, Endpoint and the types of their fields (Apache-2.0 + NOTICE)
+pkg/apis/network.harvesterhci.io/v1alpha1/ READ-ONLY mirror of VirtualMachineNetworkConfig (only the fields that are read)
+pkg/apis/kubeovn.io/v1/                    READ-ONLY mirror of IP (cluster-scoped)
+pkg/codegen/main.go                        wrangler controllergen: kubevirt.io/v1 VM and VMI, plus the three groups above
+pkg/generated/...                          generated controllers, caches and clients
+pkg/config/{context.go,discovery.go}       Management (factories, NewRecorder, Register, Start) and discovery
+pkg/controller/setup.go                    RegisterFuncList = {vm.Register}
+pkg/controller/vm/{controller.go,resolve.go,*_test.go}  the only controller (I/O shell)
+pkg/dns/{decide.go,name.go,address.go,endpoint.go,ownership.go,*_test.go}  pure core
+pkg/metrics/{metrics.go,collector.go}      per-key state, event gate, vmdns_* collectors
+pkg/server/http.go                         /healthz, /readyz, /metrics
+chart/                                     development copy of the Helm chart
+test/envtest/, test/k3d/
+```
+
+- **No Harvester module imports.** Neither `github.com/harvester/harvester` nor `vm-dhcp-controller`: the two keys used are local constants (`harvesterhci.io/mac-address` and the `static-ip.harvesterhci.io` prefix) [Code] harvester@e8653cce7 pkg/util/constants.go:49,281. Importing vm-dhcp pulls the harvester graph, whose `replace` directives do not apply to dependents; importing kube-ovn pulls a large module (core pins v1.14.10, go.mod:84). The mirrors are safe because they are never written: the PUT with a partial type in https://github.com/harvester/harvester/issues/12495 affects only writes.
+- **DNSEndpoint types copied, not imported.** Importing external-dns raises client-go to v0.37 through MVS.
+- **Harvester master/v1.10 versions:** wrangler v3.3.5, lasso v0.2.5, client-go v0.34.x and kubevirt.io/api v1.9.0 [Code] harvester@e8653cce7 go.mod:19,100,109,146.
+- **Pure core boundary.** golangci-lint carries a `depguard` rule: `pkg/dns` cannot import `k8s.io/client-go`, `github.com/rancher/*` or `github.com/sirupsen/logrus`. So the boundary is checked at build time.
+
+**Add-on directory.** It follows the format of [Code] harvester@e8653cce7 addons/README.md:12-38.
+- `addons/standalone/harvester-vm-dns-controller/metadata.yaml`: `name: harvester-vm-dns-controller`, `namespace: harvester-system`, `stage: experimental`.
+- `addon.yaml`: `kind: Addon`, `spec.enabled: false`, `repo: https://charts.harvesterhci.io`, `chart: harvester-vm-dns-controller`, `version: <chart version>` and `valuesContent: ""`. `version` is mandatory: `AddonSpec.Version` has no omitempty [Code] harvester@e8653cce7 pkg/apis/harvesterhci.io/v1beta1/addon.go:48, and every standalone `addon.yaml` has it (for example addons/standalone/harvester-csi-driver-lvm/addon.yaml).
+  - The generator derives the `addon.harvesterhci.io/experimental` label from `metadata.yaml`. If it is written by hand with another value, CI fails (README.md:38).
+  - Without `zone`, the install fails visibly because the chart uses `required`.
+- `README.md`: status and limits per source (N17 first; the Kube-OVN source requires keep-vm-ip; a vmnetcfg with a non-canonical MAC is ignored, §6.4); **a VM that has only the pod network (management, masquerade) is not registered** and stays in `no_ip_source` with "no interface on a VM network" (§10.3); after disabling vm-dhcp or uninstalling Kube-OVN, delete the vmnetcfg or `ips.kubeovn.io` objects that remain (§8.2); union of addresses from several NICs; the guest agent contributes only IPv4; gap during restarts with the VMI as the only source; lifecycle table (§6.3); required ExternalDNS configuration (§11.3); RBAC advice on `dnsendpoints` (N21); PTR with overlapping VPC IPs (§6.4); the two exits when disabling (§8.2); deletion with `--cascade=orphan`: the DNSEndpoint stays orphaned and published, blocks a new VM with that name (C1) and is deleted by hand with the command in §8.2, with the `orphaned` alert (§10.2); support bundle: add the VM namespaces to `support-bundle-namespaces` (N8).
+
+**Chart** in `chart/`.
+- Deployment (1 replica, `harvester-system`), ServiceAccount, ClusterRole and Binding, Role and Binding for leases in kube-system, metrics Service. No ServiceMonitor and no CRDs. `values.schema.json` validates the zone format and the TTL range.
+- Restricted pod (runAsNonRoot, no privilege escalation, seccomp RuntimeDefault, drop ALL), token only in this container.
+- Probes: liveness `/healthz` (the process is alive); readiness `/readyz` (the DNSEndpoint API is served; it never depends on the Lease).
+- Resources: requests `10m`/`64Mi` (the LB's values); **no memory limit** until the 1k/10k test (§12). **Deviation** from the practice of setting limits from a measurement and shipping measured resources: no measurement exists yet for a controller that caches VMs, VMIs (large objects), vmnetcfg and IPs, so any limit chosen now would be a guess. Harvester precedent: the vm-dhcp chart ships `resources: {}` [Code] harvester/charts@14d4d29 charts/harvester-vm-dhcp-controller/values.yaml:67. The limit comes from the test, before moving to preview.
+
+**Repo.** LICENSE and NOTICE (external-dns v0.24.0 types); Dockerfile on BCI; dapper `scripts/` and Makefile like vm-dhcp; CI with lint (depguard), `go test ./...`, envtest, k3d and amd64/arm64 images `ghcr.io/gusraggio/harvester-vm-dns-controller`.
+
+**Leaving experimental.** It requires end-to-end tests on a Harvester cluster and the scale test (§12). **Deviation:** the common practice puts both under testing and packaging without distinguishing the stage; here they are not requirements of the experimental MVP. Reason: the add-ons HEP defines `experimental` as "roughly implemented end-to-end, without sufficient test-case coverage", and `preview` as "partial test coverage" [Code] harvester@e8653cce7 enhancements/20260818-addon-repository-consolidation.md:121-125. The safety part that the e2e covers (disable, then delete VM and namespace) already runs in k3d within the MVP (§12). Both are requirements to move to preview.
+
+## 4. Key types and signatures
+
+```go
+// pkg/dns: pure core. No clients, caches, clock, logs or randomness.
+package dns
+
+const (
+	OptInLabel               = "dns.harvesterhci.io/register"   // "true" on the VirtualMachine
+	ManagedLabel             = "dns.harvesterhci.io/managed-by" // on every DNSEndpoint we write
+	ManagedValue             = "vm-dns-controller"
+	ObjectPrefix             = "vm-"
+	MACAnnotation            = "harvesterhci.io/mac-address" // JSON nic->mac, written by core
+	StaticIPAnnotationPrefix = "static-ip.harvesterhci.io/"
+)
+
+type Config struct {
+	Zone            string        // lowercase, no trailing dot; validated with NormalizeZone at startup
+	TTL             int64         // seconds; always written
+	StaticIPSource  bool          // enables source 4
+	AgentGrace      time.Duration // N17: how long AgentConnected may be missing with the VMI in Running
+	ConflictRecheck time.Duration // how often to look again at whether a foreign claim blocks or shares the name
+}
+
+type Inputs struct {
+	VM        *kubevirtv1.VirtualMachine                   // never nil
+	VMI       *kubevirtv1.VirtualMachineInstance           // nil if the VM is stopped
+	NetCfg    *networkv1alpha1.VirtualMachineNetworkConfig // nil if it does not exist or if the CRD is not served
+	OVNIPs    []*kubeovnv1.IP                              // IPs whose spec.namespace/spec.podName is this VM
+	Current   *dnsv1alpha1.DNSEndpoint                     // the vm-<name> object in the namespace, whoever owns it
+	Claimants []*dnsv1alpha1.DNSEndpoint                   // other DNSEndpoints with ManagedLabel that publish this FQDN
+	Now       time.Time
+}
+
+type Ownership int
+
+const (
+	Absent  Ownership = iota // vm-<name> does not exist
+	Ours                     // ManagedLabel + controller ownerRef kubevirt.io/VirtualMachine with this name and the live UID
+	Stale                    // same, but the UID is not the live VM's (or the VM does not exist): wait for the GC
+	Foreign                  // any other case: not modified and not deleted
+)
+
+type Action int
+
+const (
+	None   Action = iota
+	Create        // label + ownerRef in the same call
+	Update        // spec only, on a DeepCopy of Current
+	Delete        // with UID and resourceVersion preconditions
+)
+
+type State string // feeds vmdns_vms{state}; "" = not counted
+
+const (
+	Published    State = "published"
+	Waiting      State = "waiting"       // no IP and nothing to warn about (stopped, starting, Stale)
+	NoIPSource   State = "no_ip_source"  // N17, or no NIC on a VM network
+	InvalidName  State = "invalid_name"
+	NameConflict State = "name_conflict" // another DNSEndpoint with our label publishes the FQDN
+	NotOwned     State = "not_owned"     // vm-<name> exists and is not ours
+	Rejected     State = "rejected"      // the apiserver answered 422; only the shell sets it (§6.5)
+)
+
+type Warning struct{ Reason, Message string } // Message never names another namespace or another object
+
+type Result struct {
+	Action       Action
+	Desired      *dnsv1alpha1.DNSEndpoint // for Create and Update
+	State        State
+	Warning      *Warning
+	Detail       string        // log only; may name other claimants
+	RequeueAfter time.Duration // 0 = rely on the watches
+}
+
+func Decide(cfg Config, in Inputs) Result // the single decision point
+func OptedIn(vm *kubevirtv1.VirtualMachine) bool
+func FQDN(cfg Config, vm *kubevirtv1.VirtualMachine) (string, error) // error if the name is not a DNS-1123 label or the FQDN exceeds 253
+func VMKeyForFQDN(zone, fqdn string) (namespace, name string, ok bool) // inverse of FQDN
+func ObjectName(vmName string) string
+func VMNameForObject(objectName string) (vmName string, ok bool)
+func Classify(obj *dnsv1alpha1.DNSEndpoint, vmName string, liveUID types.UID) Ownership // liveUID "" = the VM does not exist
+func Addresses(cfg Config, in Inputs) (v4, v6 []netip.Addr, unsourced []string)
+func Endpoints(fqdn string, ttl int64, v4, v6 []netip.Addr) []*dnsv1alpha1.Endpoint // A then AAAA, sorted targets, explicit TTL; nil without addresses
+func FQDNsOf(obj *dnsv1alpha1.DNSEndpoint) []string // canonical dnsNames (TrimSpace, lowercase, without one trailing dot) if it has ManagedLabel; nil otherwise
+func CanonicalMAC(s string) (string, bool)          // net.ParseMAC(s).String(): lowercase with ':'; false if it does not parse
+func NormalizeZone(zone string) (string, error)
+```
+
+**Why `FQDNsOf` canonicalizes.** The CRD accepts a `dnsName` with a trailing dot (pattern ending in `\.?$`, up to 254 characters with the dot) [Code] kubernetes-sigs/external-dns@c40894ac config/crd/standard/dnsendpoints.externaldns.k8s.io.yaml:51-59. The ExternalDNS planner compares names after `TrimSpace`, `ToASCII` with `MapForLookup` (lowercases) and appending the trailing dot (plan/plan.go:139-141, internal/idna/idna.go:26-45). For ExternalDNS, `web01.prod.zone.` and `web01.prod.zone` are the same name; without canonicalizing, the `byFQDN` index would store them under different keys, `Claimants` would be empty and the planner would pick one without notice (plan/conflict.go:39-56). `FQDNsOf` does the same except `ToASCII`: the v0.24.0 CRD pattern already rejects everything that is not ASCII. `TrimSpace` stays because objects created before v0.24.0 did not go through that validation.
+
+Read-only mirrors, with only the fields that are read [Code] vm-dhcp-controller@a04e7de pkg/apis/network.harvesterhci.io/v1alpha1/virtualmachinenetworkconfig.go:10-12,72-85; harvester@e8653cce7 vendor/github.com/kubeovn/kube-ovn/pkg/apis/kubeovn/v1/ip.go:26-40 (v1.14.10; in v1.17.2 it is ip.go:32-58):
+
+```go
+type VirtualMachineNetworkConfig struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+	Status VirtualMachineNetworkConfigStatus `json:"status,omitempty"`
+}
+type VirtualMachineNetworkConfigStatus struct{ NetworkConfigs []NetworkConfigStatus `json:"networkConfigs,omitempty"` }
+type NetworkConfigStatus struct {
+	AllocatedIPAddress string `json:"allocatedIPAddress,omitempty"`
+	MACAddress         string `json:"macAddress,omitempty"`
+	State              string `json:"state,omitempty"` // "Allocated" | "Pending" | "Stale"
+}
+
+// +genclient:nonNamespaced
+type IP struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+	Spec IPSpec `json:"spec"`
+}
+type IPSpec struct {
+	PodName     string `json:"podName"`
+	Namespace   string `json:"namespace"`
+	PodType     string `json:"podType"` // "VirtualMachine"
+	MacAddress  string `json:"macAddress"`
+	V4IPAddress string `json:"v4IpAddress"`
+	V6IPAddress string `json:"v6IpAddress"`
+}
+```
+
+Shell, configuration and metrics:
+
+```go
+// pkg/controller/vm
+type Handler struct {
+	cfg       dns.Config
+	vms       ctlkubevirtv1.VirtualMachineController              // only for EnqueueAfter
+	vmis      ctlkubevirtv1.VirtualMachineInstanceCache
+	netcfgs   ctlnetworkv1alpha1.VirtualMachineNetworkConfigCache // nil if the CRD is not served
+	ovnIPs    ctlkubeovnv1.IPCache                                // nil if the CRD is not served
+	endpoints ctldnsv1alpha1.DNSEndpointClient
+	epCache   ctldnsv1alpha1.DNSEndpointCache
+	recorder  record.EventRecorder // NewRecorder("vm-dns-controller", "", ""): empty namespace
+	metrics   *metrics.Metrics
+	now       func() time.Time
+}
+
+func Register(ctx context.Context, m *config.Management) error
+func (h *Handler) OnChange(key string, vm *kubevirtv1.VirtualMachine) (*kubevirtv1.VirtualMachine, error)
+func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine) (dns.Inputs, error) // caches only
+// apply executes res.Action. It returns an error only if it is transient; on a terminal one it adjusts State/Warning.
+// It calls metrics.Error() only on the §6.5 rows that count; stale-cache results do not count.
+func (h *Handler) apply(vm *kubevirtv1.VirtualMachine, cur *dnsv1alpha1.DNSEndpoint, res dns.Result) (dns.Result, error)
+// One resolver per related type (§5.4): with obj == nil only namespace and name arrive.
+func (h *Handler) resolveByName(namespace, name string, obj runtime.Object) ([]relatedresource.Key, error)   // VMI and vmnetcfg
+func (h *Handler) resolveIP(namespace, name string, obj runtime.Object) ([]relatedresource.Key, error)       // ips.kubeovn.io
+func (h *Handler) resolveEndpoint(namespace, name string, obj runtime.Object) ([]relatedresource.Key, error) // DNSEndpoint
+func ipByVM(ip *kubeovnv1.IP) ([]string, error)                    // "<spec.namespace>/<spec.podName>" if podType == VirtualMachine
+func endpointByFQDN(ep *dnsv1alpha1.DNSEndpoint) ([]string, error) // FQDNsOf(ep)
+
+// pkg/config
+type Options struct {
+	Zone                                     string
+	RecordTTL                                int64
+	StaticIPSource, NoLeaderElection, Debug  bool
+	HTTPAddress, Kubeconfig                  string
+}
+type APIs struct{ DNSEndpoint, VMNetCfg, KubeOVNIP bool } // one served resource per field, not a group-version; decides which caches exist
+type Management struct {
+	ControllerFactory controller.SharedControllerFactory
+	KubeVirtFactory   *ctlkubevirt.Factory
+	DNSFactory        *ctlexternaldns.Factory
+	NetworkFactory    *ctlnetwork.Factory // always created; its controllers are touched only if APIs.VMNetCfg
+	KubeOVNFactory    *ctlkubeovn.Factory // same, with APIs.KubeOVNIP
+	ClientSet         *kubernetes.Clientset
+	Metrics           *metrics.Metrics // created in §5.1 step 3, before the gate, and passed to SetupManagement; Management carries it like MetricsAllocator in vm-dhcp, which instead creates it inside SetupManagement (context.go:156)
+	APIs              APIs
+	Options           Options
+}
+
+func RESTConfig(kubeconfig string) (*rest.Config, error) // User-Agent "vm-dns-controller"; explicit QPS, Burst and Timeout
+// DiscoverAPIs calls served with dnsendpoints (externaldns.k8s.io/v1alpha1),
+// virtualmachinenetworkconfigs (network.harvesterhci.io/v1alpha1) and ips (kubeovn.io/v1). An error is transient.
+func DiscoverAPIs(dc discovery.DiscoveryInterface) (APIs, error)
+// served looks up resource by exact name in ServerResourcesForGroupVersion(gv).APIResources.
+// GV with NotFound: false. GV served without that resource: false. Any other error: transient (§5.1 step 4).
+func served(dc discovery.DiscoveryInterface, gv, resource string) (bool, error)
+// WaitForAPIChange repeats DiscoverAPIs every `every` and returns an error when the result differs from initial,
+// also when a resource appears in a GV that was already served (ips in kubeovn.io/v1).
+func WaitForAPIChange(ctx context.Context, dc discovery.DiscoveryInterface, initial APIs, every time.Duration) error
+func SetupManagement(ctx context.Context, cfg *rest.Config, apis APIs, opts Options, mets *metrics.Metrics) (*Management, error)
+func (m *Management) Register(ctx context.Context, funcs []RegisterFunc) error
+func (m *Management) Start(threadiness int) error
+func (m *Management) NewRecorder(component, namespace, node string) record.EventRecorder // uses config.Scheme
+// config.Scheme registers kubevirt.io/v1 (besides the three mirror groups and externaldns), like vm-dhcp
+// [Code] vm-dhcp-controller@a04e7de pkg/config/context.go:36-39,136. Without kubevirt.io/v1, the recorder cannot
+// build the VM reference and silently drops every Warning; §6.5 ignores recorder errors,
+// so a test with a real recorder covers it (§12).
+
+// pkg/metrics: derived state, never authoritative. OnChange is its only writer.
+type Metrics struct { /* mu sync.Mutex; last map[string]struct{ State dns.State; Warning dns.Warning }; collectors */ }
+
+func NewRegistry() *prometheus.Registry // own registry with the Go and process collectors, and lasso.MustRegisterWithWorkqueue (§10.2)
+// New runs in §5.1 step 3: it exports at 0 vmdns_vms per State, vmdns_writes_total per verb,
+// vmdns_reconcile_errors_total and the last-success timestamp. It does not create vmdns_source_enabled.
+func New(reg prometheus.Registerer) *Metrics
+// SetSourceEnabled runs once, when the §5.1 step 4 gate passes, and creates vmdns_source_enabled{source}.
+// It takes a map and not config.APIs: pkg/config imports pkg/metrics (Management.Metrics), and the reverse import would be a cycle.
+func (m *Metrics) SetSourceEnabled(enabled map[string]bool)
+func (m *Metrics) Report(key string, s dns.State, w *dns.Warning) (emit bool) // stores (State "" deletes the entry); true if w != nil and State or Warning changed
+func (m *Metrics) Forget(key string)
+func (m *Metrics) Write(verb string)   // vmdns_writes_total{verb}
+func (m *Metrics) Error()              // vmdns_reconcile_errors_total; only apply calls it (§6.5, Counts column)
+func (m *Metrics) Success(t time.Time) // vmdns_last_successful_reconcile_timestamp_seconds
+func NewEndpointCollector(eps ctldnsv1alpha1.DNSEndpointCache, vms ctlkubevirtv1.VirtualMachineCache) prometheus.Collector
+```
+
+## 5. Registration in wrangler
+
+### 5.1 Startup (`cmd/controller/run.go`)
+
+1. Parse the flags and call `NormalizeZone`. If the zone is missing or invalid, exit with an error; the chart also uses `required`.
+2. `RESTConfig`: User-Agent `vm-dns-controller`, because wrangler clients do not set a FieldManager and the apiserver uses the User-Agent; QPS 20 and Burst 40, constants to be measured; Timeout 60 s, which covers one List page and which lasso applies to each request.
+3. `metrics.NewRegistry()` before creating any factory: `workqueue.SetProvider` applies only to queues created afterwards, and only the first call takes effect [Code] harvester@e8653cce7 vendor/k8s.io/client-go/util/workqueue/metrics.go:249-255. In the same step, `mets := metrics.New(reg)`: the `vmdns_*` series are exported at 0 from here on, also while the step 4 gate waits, except `vmdns_source_enabled` and the collector's series (§10.2). `mets` reaches the handlers through `Management.Metrics`, just as vm-dhcp's `MetricsAllocator` travels in `Management` [Code] vm-dhcp-controller@a04e7de pkg/config/context.go:32,107 (vm-dhcp creates it inside `SetupManagement`, context.go:156; here it is created earlier, in this step). Then create the errgroup and launch `server.Run()` in it (`/healthz`, `/readyz`, `/metrics`), outside leader election. This is the only server start: it must answer `/healthz` while the step 4 gate waits, or the liveness probe restarts the pod in a loop.
+4. Discovery gate, with the errgroup context: repeat `DiscoverAPIs` with a 1 to 60 s backoff until DNSEndpoint is served. Meanwhile `/readyz` returns 503 and the log says which API it waits for. A discovery error is transient and never ends the process.
+   - **Granularity: resources, not group-versions.** `DiscoverAPIs` calls `served` with three pairs: (`externaldns.k8s.io/v1alpha1`, `dnsendpoints`), (`network.harvesterhci.io/v1alpha1`, `virtualmachinenetworkconfigs`) and (`kubeovn.io/v1`, `ips`). `served` requests `ServerResourcesForGroupVersion(gv)` and looks up the exact name in `APIResources`. That call returns the error of the GET to `/apis/<gv>`, except for core `v1` [Code] harvester@e8653cce7 vendor/k8s.io/client-go/discovery/discovery_client.go:390-412. NotFound for the GV is "not served", a GV served without that resource is also "not served", and any other error is transient.
+   - **Why checking the GV is not enough.** Every Harvester installed with harvester-installer serves `kubeovn.io/v1`, with or without Kube-OVN. The installer always renders the ManagedChart `kubeovn-operator-crd`, unconditionally [Code] harvester/harvester-installer@8b8f0f2 (master, the same head as the v1.9 branch) pkg/config/cos.go:754-771, pkg/config/templates/rancherd-15-kubeovn-operator-crd.yaml:1-16, and that chart ships a single CRD, `configurations.kubeovn.io`, in `kubeovn.io/v1` [Code] harvester/charts@e082426 charts/kubeovn-operator-crd/templates/crd.yaml:7-17,1310. `ips.kubeovn.io` is in no chart of harvester/charts@e082426: it appears when kubeovn-operator deploys Kube-OVN [Inference]. With a per-GV check, `KubeOVNIP` would be true without the resource, the IP cache would be requested and `Start` would hang (step 5).
+   - When the gate passes: `mets.SetSourceEnabled` with `vmnetcfg` = `APIs.VMNetCfg`, `kubeovn` = `APIs.KubeOVNIP` and `static` = `--static-ip-source`.
+5. `SetupManagement(ctx, cfg, apis, opts, mets)`. Controllers of optional CRDs are not touched if their API is not served: in wrangler, a cache for an absent CRD hangs `Start` forever.
+6. Two more tasks in the same errgroup from step 3:
+   - `WaitForAPIChange(ctx, dc, apis, 60s)`. If the set of served resources changes (vm-dhcp or kubeovn-operator is enabled, or the DNSEndpoint CRD disappears), it logs the change and returns an error. It uses the same granularity as step 4: `ips` appearing in a `kubeovn.io/v1` that was already served is a change. The errgroup cancels the context, the process ends and the kubelet restarts the container (restartPolicy `Always`) with the right caches. The exit code is not guaranteed: with leader election, `OnStoppedLeading` sees the cancelled context and calls `os.Exit(0)`, racing with the exit of main [Code] harvester@e8653cce7 vendor/github.com/rancher/wrangler/v3/pkg/leader/leader.go:61-78. `os.Exit(1)` is not forced before cancelling: it would skip `ReleaseOnCancel` (leader.go:128) and the new pod would wait for the Lease to expire. A discovery error during the poll is logged and does not count as a change;
+   - `leader.RunOrDie(ctx, "kube-system", "vm-dns-controller", client, callback)`, or `callback(ctx)` directly with `--no-leader-election`, like vm-dhcp [Code] vm-dhcp-controller@a04e7de cmd/controller/run.go:80. The callback runs `m.Register(ctx, controller.RegisterFuncList)` and `m.Start(2)`, which waits for the requested caches to sync. Then it registers `NewEndpointCollector`.
+
+### 5.2 Controllers, caches and handlers (`vm.Register`)
+
+| GVK | Cache | Handler | Purpose |
+|---|---|---|---|
+| kubevirt.io/v1 VirtualMachine | Yes, full | `OnChange(ctx, "vm-dns-controller", h.OnChange)` | Primary |
+| kubevirt.io/v1 VirtualMachineInstance | Yes | relatedresource | IPs, phase, AgentConnected |
+| network.harvesterhci.io/v1alpha1 VirtualMachineNetworkConfig | Only if `APIs.VMNetCfg` | relatedresource | IPAM IP before boot |
+| kubeovn.io/v1 IP | Only if `APIs.KubeOVNIP` | relatedresource | IPAM IP; `ipByVM` index |
+| externaldns.k8s.io/v1alpha1 DNSEndpoint | Yes, **without a label filter** | relatedresource | Own output, drift, deletions and foreign claims; `endpointByFQDN` index; collector |
+
+- All `.Cache()` calls happen inside `Register`, before `Start`.
+- No `OnRemove` and no finalizer (a grep in CI checks it).
+- No apply and no GeneratingHandler: explicit Create and Update, with ownerRef.
+
+### 5.3 Indexes
+
+| Cache | Name | Function | Use |
+|---|---|---|---|
+| IP | `vmdns.kubeovn.ip.byVM` | `spec.podType == "VirtualMachine"` → `spec.namespace/spec.podName`. `metadata.name` is never parsed | `inputs()` |
+| DNSEndpoint | `vmdns.dnsendpoint.byFQDN` | Objects with ManagedLabel → `FQDNsOf` | `inputs()` fills `Claimants`, cluster-wide |
+
+**Deviation** from the usual index from claimed FQDN to VMs: it does not exist. `VMKeyForFQDN` computes the only possible claimant of any name.
+
+### 5.4 One related-resource watch per type
+
+A single resolver with a type switch does not work. `relatedresource.Watch` passes the same resolver to every watched controller [Code] harvester@e8653cce7 vendor/github.com/rancher/wrangler/v3/pkg/relatedresource/changeset.go:52-56. When the key is no longer in the cache, lasso calls the generic handler with `obj == nil` (vendor/github.com/rancher/lasso/pkg/controller/controller.go:239-249). In that case the resolver receives only `(namespace, name)` (changeset.go:58-71,92-95) and cannot know which type the key came from. In a type switch, `nil` falls to the default and returns nothing, as in Harvester's own resolvers (pkg/controller/master/upgrade/register.go:37-41, pkg/controller/master/addon/helmchart.go:18-19). So there is one `Watch` per type, each with its own resolver, as Harvester does with one `Watch` per resolver (upgrade/register.go:253, addon/addon.go:61):
+
+```go
+relatedresource.Watch(ctx, "vm-dns-from-vmi", h.resolveByName, vms, vmis)
+relatedresource.Watch(ctx, "vm-dns-from-vmnetcfg", h.resolveByName, vms, netcfgs)   // only if APIs.VMNetCfg
+relatedresource.Watch(ctx, "vm-dns-from-ip", h.resolveIP, vms, ovnIPs)              // only if APIs.KubeOVNIP
+relatedresource.Watch(ctx, "vm-dns-from-dnsendpoint", h.resolveEndpoint, vms, dnsEndpoints)
+```
+
+How it behaves on a deletion, according to the code:
+- The generic handler receives the key with `obj == nil`. Also, a `DeleteFunc` calls the resolver 1 s later with the deleted object, and discards tombstones: `DeletedFinalStateUnknown` is not a `runtime.Object` (changeset.go:74-95).
+- lasso does unwrap tombstones and enqueues the key (controller.go:312-326). So the `obj == nil` path runs even if the delete event was lost. Because each resolver knows its type, whatever maps by name (VMI, vmnetcfg, `vm-<name>`) does not depend on the deleted object.
+
+| Resolver | With object | With `obj == nil` |
+|---|---|---|
+| `resolveByName` (VMI, vmnetcfg) | `namespace/name` | The same. The VMI carries the VM's name. vm-dhcp creates the vmnetcfg with the VM's name and looks it up with `Get(vm.Namespace, vm.Name)` [Code] vm-dhcp-controller@a04e7de pkg/controller/vm/common.go:33, pkg/controller/vm/controller.go:124 |
+| `resolveIP` | `spec.namespace/spec.podName` if `podType == "VirtualMachine"` | Nothing: the IP is cluster-scoped (`namespace == ""`) and `metadata.name` is not parsed. With the tombstone lost, the VM finds out on its next VM or VMI event, or on resync. Kube-OVN deletes the IP of a VM with keep-vm-ip when the VM is deleted, and that deletion already enqueues the key through the VM [Inference] |
+| `resolveEndpoint` | `namespace/VMNameForObject(name)` if it has the `vm-` prefix. If it has ManagedLabel, also `VMKeyForFQDN(zone, n)` for each `n` in `FQDNsOf(obj)`: a foreign claim that appears or is deleted requeues its victim | Only `namespace/VMNameForObject(name)`. `ConflictRecheck` covers the victim of a foreign claim whose tombstone was lost (§7.3) |
+
+Each resolver does `obj.(*T)` with the two-value form, so `nil` never breaks the assertion. All three call functions in `pkg/dns` and have their table test, with object and with `nil`. An extra key that is not a VM ends in step 0 of §6.1 without writing anything.
+
+## 6. Reconciliation flow
+
+### 6.1 `Handler.OnChange(key, vm)`
+
+0. If `vm == nil`, the VM does not exist: `metrics.Forget(key)` and return nil. The GC deletes `vm-<name>` through the ownerRef (except with `--cascade=orphan`: the GC already removed the ownerRef and the object stays orphaned, §8.2). No other VM can want that FQDN, so there is no fan-out.
+1. `in, err := h.inputs(vm)`, reading caches only:
+   - `Current = epCache.Get(ns, "vm-"+name)` (NotFound leaves nil); `VMI = vmis.Get(ns, name)`;
+   - `NetCfg = netcfgs.Get(ns, name)` and `OVNIPs = ovnIPs.GetByIndex(byVM, key)`, if those caches exist;
+   - `Claimants = epCache.GetByIndex(byFQDN, fqdn)` without `Current`, only if `FQDN` is valid; `Now = h.now()`.
+
+   A cache error other than NotFound is transient and is returned.
+2. `res := dns.Decide(h.cfg, in)` (§6.2).
+3. `res, err = h.apply(vm, in.Current, res)` (§6.5). Create sends label and ownerRef in the same call. Update starts from `Current.DeepCopy()` and changes only `spec`, without touching the cache pointer. Delete carries `Preconditions{UID, ResourceVersion}` from `Current`. Each successful write calls `metrics.Write(verb)`.
+4. If `err != nil` (transient): return the error. `apply` already called `metrics.Error()` if the §6.5 row counts; stale-cache results do not count. No event is emitted and the per-key state is not touched; the `AddRateLimited` retry (5 ms to 30 s) reports in due time.
+5. Report: `if metrics.Report(key, res.State, res.Warning) { recorder.Event(vm, "Warning", reason, message) }`; log `res.Detail` with the fields `vm`, `fqdn`, `state` and `action`; `metrics.Success(now)`.
+6. If `res.RequeueAfter > 0`: `h.vms.EnqueueAfter(ns, name, d)`. It uses `AddAfter`, without the backoff or the error log of returning an error [Code] harvester@e8653cce7 vendor/github.com/rancher/lasso/pkg/controller/controller.go:276-285.
+7. Return nil.
+
+In steady state, every pass ends with `Action == None` and no API calls. Each of our writes causes exactly one more no-op pass, through the DNSEndpoint event and through the status that ExternalDNS writes. The lasso resync (600 min) stays as the last safety net.
+
+### 6.2 `Decide` evaluation order
+
+1. `own := Classify(in.Current, vm.Name, vm.UID)`.
+2. If `vm.DeletionTimestamp != nil` or `!OptedIn(vm)`: State `""`, no Warning. End.
+   - **Deletion with `--cascade=orphan`:** with `deletionTimestamp` and the `metav1.FinalizerOrphanDependents` (`orphan`) finalizer on the VM, `None`, even if `own == Ours`. The GC first removes the VM's ownerRef from `vm-<name>` and then removes the finalizer [Code] kubernetes/kubernetes@95543ece pkg/controller/garbagecollector/garbagecollector.go:680-695,760-766. KubeVirt does the same with the VMI: with that finalizer it does not stop it and only removes its own finalizer from the VM [Code] kubevirt/kubevirt@c3d19093 pkg/virt-controller/watch/vm/vm.go:3259-3261. The apiserver sets the finalizer and `deletionTimestamp` in the same write [Code] kubernetes/kubernetes@95543ece staging/src/k8s.io/apiserver/pkg/registry/generic/registry/store.go:1214-1229, so the first deletion leaves no window with only one of them. If the VM cache no longer shows the finalizer and the DNSEndpoint cache still shows the ownerRef, the Delete below fails with 409: the GC patch changed the resourceVersion of the precondition. The next pass sees `Foreign` and writes nothing.
+   - In any other case the desired state is nothing: `Delete` if `own == Ours`; otherwise `None`. Core puts finalizers on all VMs, so a deleted VM can stay in the cache for a long time.
+3. If `FQDN` fails: desired = nothing (Delete if Ours), `InvalidName` and Warning `DNSNameInvalid`. End.
+4. Depending on the ownership of `vm-<name>`:
+   - `own == Foreign`: `None`, `NotOwned` and Warning `DNSEndpointNotOwned`. End.
+   - `own == Stale`: `None`, `Waiting`, no Warning. The deletion done by the GC requeues the VM by name (§5.4). End.
+5. `v4, v6, unsourced := Addresses(cfg, in)` (§6.4).
+6. No addresses: desired = nothing (Delete if Ours). State, Warning and `RequeueAfter` come from the N17 rule (§10.3). End.
+7. If `len(in.Claimants) > 0` (§7.2, case C3):
+   - if `own == Ours` and `FQDNsOf(Current)` already contains the FQDN, it is kept. Continue to step 8 with `NameConflict`, Warning `DNSNameConflict` ("…; kept") and `RequeueAfter = ConflictRecheck`;
+   - otherwise, desired = nothing (Delete if Ours), `NameConflict`, Warning `DNSNameConflict` ("…; not published") and `RequeueAfter = ConflictRecheck`. End.
+8. `Desired` = the §9 object with `Endpoints(fqdn, cfg.TTL, v4, v6)`.
+   - `Create` if `own == Absent`.
+   - If `own == Ours`: `Update` when `!equality.Semantic.DeepEqual(Desired.Spec, Current.Spec)`, and `None` if they are equal. The label is not checked: `Classify` already requires it for `Ours`.
+   - State `Published`, unless step 7 set `NameConflict`.
+
+### 6.3 Record lifecycle (F5)
+
+| VM state | Source with IP | Record |
+|---|---|---|
+| No opt-in, or opted out | Any | None; deleted if it is ours |
+| Opted in, running | vmnetcfg Allocated, Kube-OVN IP, VMI IPv4 or static-ip | A (and AAAA from Kube-OVN) with the union of the addresses of its NICs |
+| Opted in, stopped | vmnetcfg, Kube-OVN (keep-vm-ip) or static-ip | Kept: the source still has the IP |
+| Opted in, stopped | VMI only | None |
+| Opted in, restarting, with the VMI as the only source | None until the agent reports | Deleted and recreated. With `--policy=sync` there is NXDOMAIN during boot (known gap) |
+| With deletionTimestamp | Any | Deleted at once, except with the `orphan` finalizer (`--cascade=orphan`): not touched, the GC removes the ownerRef and it stays orphaned and published (§8.2) |
+| Deleted | — | The GC deletes it (except with `--cascade=orphan`: the GC already removed the ownerRef and the object stays orphaned, §8.2) |
+
+### 6.4 Address selection (N1)
+
+**Eligible NICs.** They are the entries of `vm.Spec.Template.Spec.Networks` with `Multus != nil`.
+- The pod network is excluded: its address is that of the virt-launcher pod. kubesecondarydns does the same.
+- The NIC name is the network name, which matches the interface name and the VMI's `status.interfaces[].name`.
+
+**MAC of each NIC.** First `spec.template.spec.domain.devices.interfaces[].macAddress`; if empty, the JSON annotation `harvesterhci.io/mac-address`. These are the same two sources vm-dhcp uses, where the spec also wins [Code] vm-dhcp-controller@a04e7de pkg/controller/vm/controller.go:63-92.
+
+**Join by MAC.** The NIC's MAC goes through `CanonicalMAC` (in the table below, `MAC` is that result); one that does not parse does not join, and the NIC keeps source 3, which joins by name. KubeVirt validates the MAC with `net.ParseMAC`, which accepts uppercase, hyphens and dots [Code] kubevirt/kubevirt@c3d19093 pkg/network/link/mac.go:35-48. The Harvester mutator only generates empty ones [Code] harvester@e8653cce7 pkg/webhook/resources/virtualmachine/mutator.go:708-718, and generates them in lowercase as `net.HardwareAddr` (pkg/util/network/common.go:104). Each source compares the same way as the component that hands the IP to the guest:
+- **vmnetcfg: literal comparison**, `status.networkConfigs[].macAddress == CanonicalMAC(NIC MAC)`. A MAC written in another form does not join. vm-dhcp copies the spec MAC as-is to the vmnetcfg and to the IPPool (vm-dhcp-controller@a04e7de pkg/controller/vm/controller.go:79,90, pkg/controller/vmnetcfg/controller.go:175,204; also controller.go:85-91, vmnetcfg/controller.go:172-176). Its agent stores the lease with that string as the key (pkg/agent/ippool/ippool.go:44, pkg/dhcp/dhcp.go:130; `ParseMAC` at :77 only validates) and looks up each request by `ClientHWAddr.String()`, which is always lowercase with `:` (dhcp.go:206-209, "NO LEASE FOUND" if absent). With `AA-BB-…` in the spec, vm-dhcp allocates the IP (vmnetcfg `Allocated`) but its server never answers that guest. Canonicalizing this side would publish an IP the guest does not receive, and since source 1 wins, it would hide the IP the agent reports. Without a join, the NIC falls to source 3, which shows what the guest really has.
+- **Kube-OVN: both ends go through `CanonicalMAC`** (the IP's `spec.macAddress` and the NIC's MAC). OVN compares the hardware address and not the string, so the written form does not change which IP the guest gets [Inference; the Kube-OVN code that writes `spec.macAddress` was not read].
+
+**Per-NIC precedence.** The first source that gives at least one valid address wins. Lower-precedence sources are ignored for that NIC.
+
+| # | Source | Join | Addresses | Notes |
+|---|---|---|---|---|
+| 1 | vmnetcfg `status.networkConfigs[]` | `macAddress == MAC`, without canonicalizing `macAddress` (literal), and `state == "Allocated"`. The vmnetcfg counts only without deletionTimestamp and with an ownerReference whose UID is the live VM's | `allocatedIPAddress` | Available before boot and survives shutdown. IPv4 only, up to 4 NICs. vm-dhcp sets that ownerRef (vm-dhcp-controller@a04e7de pkg/controller/vm/common.go:35-41) and never updates it on an existing vmnetcfg (pkg/controller/vm/controller.go:124-139). The check discards the vmnetcfg of an earlier VM with the same name and those left stuck after disabling vm-dhcp (§8.2) |
+| 2 | `ips.kubeovn.io` (`OVNIPs`) | `CanonicalMAC(spec.macAddress) == MAC`, without deletionTimestamp | `v4IpAddress`, `v6IpAddress` | **Requires keep-vm-ip=true** (the default). With keep-vm-ip, `spec.podName` is the VM name and the IP survives shutdown. Without keep-vm-ip, Kube-OVN sets the virt-launcher pod name [Code] kubeovn/kube-ovn@v1.17.2 pkg/controller/pod.go:3446-3453: the `byVM` index never matches the VM, the source contributes nothing even with the VM running, and the NIC falls to source 3. The resolver enqueues `ns/virt-launcher-…`, a key with no VM that ends in step 0 of §6.1 without writing anything |
+| 3 | VMI `status.interfaces[]` | `name == NIC` | The IPv4 addresses in `ipAddresses` | Only with `phase == Running` and without deletionTimestamp |
+| 4 | Annotation `static-ip.harvesterhci.io/<NIC>` | The key suffix `== NIC` | One IPv4 | Only with `StaticIPSource`. It is declared data that nobody applies on VLAN |
+
+**Validity.** `netip.ParseAddr`, then `Unmap()`, and only `IsGlobalUnicast()` addresses are kept. That discards loopback, link-local, multicast and unspecified, and keeps RFC 1918 and ULA. The union is deduplicated, sorted and split into A and AAAA. `unsourced` lists the eligible NICs without any address; only §10.3 uses it.
+
+**Limits stated in the README.**
+- A VM with several NICs publishes the union in a single RRset.
+- A VM with Managed DHCP and a MAC written in uppercase, with hyphens or with dots gets no IP from vm-dhcp (a vm-dhcp limit, not one of this add-on). The add-on ignores that vmnetcfg and publishes what the agent reports, if there is one. The README advises writing MACs in lowercase with `:` or leaving them empty.
+- The Kube-OVN source requires keep-vm-ip=true in kubeovn-operator. With false, those NICs only have the VMI IPv4 (with agent), even though `vmdns_source_enabled{source="kubeovn"}` reads 1.
+- Kube-OVN addresses in custom VPCs are published as they are, even though with overlapping CIDRs they only make sense inside their VPC.
+- PTR with those overlapping IPs: with `--rfc2136-create-ptr`, two VMs in different VPCs with the same IP generate conflicting PTRs in the same reverse zone [Inference]. The README advises not including the reverse zones of VPC CIDRs in that ExternalDNS instance, or not using `--rfc2136-create-ptr` if there are VPCs with overlapping CIDRs.
+
+### 6.5 Errors: transient or terminal, branch by branch
+
+`apply` is the only place that classifies API errors. It is also the only one that can change `res.State` and `res.Warning`, and only on a terminal result.
+
+| Call | Error | Class | Handling | Counts in `vmdns_reconcile_errors_total` |
+|---|---|---|---|---|
+| Cache Get or GetByIndex | NotFound | Expected | The field stays nil | No |
+| Cache Get or GetByIndex | Other | Transient | Return the error (§6.1 step 1) | No: not an API error |
+| Create | AlreadyExists (the cache did not have the object) | Transient (stale cache) | Return the error; the backoff retries when the cache catches up | No: stale cache |
+| Create | Forbidden with cause `NamespaceTerminating` | Terminal | Log, State `waiting`, no Warning, nil. The VM deletion reaches step 0 or step 2 | No |
+| Create or Update | Invalid (422, CRD validation) | Terminal | State `rejected`, Warning `DNSEndpointRejected` with the apiserver message, error log, nil. A 422 means our output and the installed CRD do not match, and retrying does not fix it | Yes |
+| Update | Conflict (409) | Transient (stale cache) | Return the error; lasso does not log Conflicts | No: stale cache |
+| Update | NotFound | Transient (stale cache) | Return the error | No: stale cache |
+| Delete | NotFound | Done | nil | No |
+| Delete | Conflict (precondition failed) | Transient (stale cache) | Return the error; the next pass classifies again | No: stale cache |
+| Any | Timeout, 5xx, 429, Forbidden by RBAC | Transient | Return the error | Yes. RBAC errors show up as a rising counter |
+| Recorder | Any | Ignored | It is asynchronous and best-effort | No |
+
+**Why the stale cache does not count.** AlreadyExists on Create, 409 or NotFound on Update, and the precondition 409 on Delete come from reading the cache before the event of a recent write arrives: ours, the GC's (§6.2 step 2), ExternalDNS's on `status`, or a user's. This is optimistic concurrency working, and the retry resolves it. If they counted, a single 409 would fire the README errors alert (`increase(...[15m]) > 0`, §10.2). The other option was a sustained alert, and it is discarded: a threshold that tolerates the 409s that repeat with churn also delays detecting a removed RBAC rule, and the frequency of those 409s is not measured [Inference]. They stay visible anyway: lasso counts every error a handler returns in `lasso_controller_total_handler_execution{has_error="true"}` [Code] harvester@e8653cce7 vendor/github.com/rancher/lasso/pkg/controller/sharedhandler.go:98-106, vendor/github.com/rancher/lasso/pkg/metrics/metrics.go:14-17,42-49,68-78. `workqueue_retries_total` does not work: `AddAfter` increments it on every call (vendor/k8s.io/client-go/util/workqueue/delaying_queue.go:255), also on the `EnqueueAfter` calls of `ConflictRecheck` and `AgentGrace`. So `vmdns_reconcile_errors_total` only rises for something that needs attention: a 422, RBAC, 5xx, 429 or timeouts.
+
+- A transient error never emits an event and never touches the per-key state.
+- A terminal error never returns an error, so it does not loop.
+- The only triggers of a pass are the watches, the `RequeueAfter` values of §7 and §10.3, and the resync.
+- An object rejected with 422 is retried on every pass an event triggers, with no requeue of its own. The gauge shows it.
+
+## 7. Conflicts and transitions
+
+### 7.1 Why our objects cannot collide
+
+`FQDN = name + "." + namespace + "." + zone`. `name` has no dots because it must be a DNS label (§6.2, step 3), and neither does `namespace`, by Kubernetes validation. The two labels left of the zone are exactly `(name, namespace)`, which is unique among VirtualMachines: the VM-to-FQDN mapping is injective and `VMKeyForFQDN` is its inverse. With one zone per cluster, it stays injective across clusters that publish under the same parent zone.
+
+Consequences:
+- No total order, no ranking by `creationTimestamp`, no tie-break between VMs and no index of VMs by claimed FQDN are needed.
+- There is no fan-out when releasing a name and no `EnqueueAfter` waiting for another VM to release it: nobody else can be waiting for it.
+- Two of our objects share an FQDN only if someone edits one by hand; that object's watch requeues its VM, which reverts the edit.
+
+### 7.2 Remaining conflicts and the rule for each
+
+| # | Situation | How it shows | Rule |
+|---|---|---|---|
+| C1 | `vm-<name>` exists and is not ours: created by hand, with the label removed, or orphaned by `--cascade=orphan` | `Classify` → Foreign | Do not touch it. Warning `DNSEndpointNotOwned` and State `not_owned`. Its deletion requeues the VM through the prefix. If the object has our label, it also counts in `vmdns_dnsendpoints` (§10.2) |
+| C2 | `vm-<name>` is ours but points to an old UID (VM recreated before the GC runs) | `Classify` → Stale | Wait for the GC, no Warning. Never rewrite the UID: it would compete with the GC |
+| C3 | Another DNSEndpoint with ManagedLabel, in any namespace, publishes this FQDN (a copied manifest, a hand-made record, another tool that reuses the label) | `Claimants` | **Never take, never release** (§7.3) |
+| C4 | A DNSEndpoint without our label publishes this FQDN | Ignored | ExternalDNS does not see it, because `--label-filter` is required (§11.3) |
+| C5 | A Service (LB through #249 or the KB) publishes the FQDN from another source or instance | Not seen | Prevented by configuration: the VM zone is excluded from the other instances (§11.3) |
+| C6 | Another cluster publishes the same FQDN | Not seen | Prevented by configuration: one zone per cluster and a distinct `--txt-owner-id` (N28) |
+
+### 7.3 C3 rule: never take, never release
+
+- **The rule.** If `vm-<name>` already publishes the FQDN, it keeps it; if it does not publish it, it does not add it. In both cases: Warning `DNSNameConflict`, State `name_conflict` and another look after `ConflictRecheck`.
+- **Why not take.** If we take a name that a copy with our label already publishes, ExternalDNS merges the targets (same TTL) or keeps one without notice (different TTL) [Code] kubernetes-sigs/external-dns@c40894ac endpoint/utils.go:157-189, plan/conflict.go:39-56.
+- **Why not release.** Releasing a name we already publish because a copy appeared hands the name to the copy.
+- **Two leaders.** The holder comes from the cache (`Current`), so the decision is a pure function of the cache state. Two active leaders converge when their caches match.
+- **Why `ConflictRecheck` is needed** (5 min). wrangler does not deliver the old object.
+  - If the copy removes the name with an Update, the resolver only sees the new object and cannot requeue the victim.
+  - If the copy is deleted, the victim is requeued at once, through `FQDNsOf` of the deleted object. If the tombstone was lost, `ConflictRecheck` covers it.
+  - A multi-claimant design of the kind this one replaces uses three scheduled waits; only this one remains (the minutes-scale one before a foreign claim). The two moderate-delay waits disappear because nobody else can claim the name (§7.1). One of them would wait for the GC and cover a tombstone that `relatedresource` discards. Here, the deletion of `vm-<name>` reaches `resolveEndpoint` by name even if the tombstone is lost (§5.4). Separately, there is the `AgentGrace` wait (§10.3). In total, two scheduled waits.
+- **Residual window, documented.** A labeled copy created at the same instant as our Create stays merged by ExternalDNS until someone deletes it. The Warning and the gauges make it visible.
+- **Not a security boundary.** Whoever can create DNSEndpoints with our label publishes what they want. RBAC governs that (N21): the README says not to give tenants write permission on `dnsendpoints`.
+
+### 7.4 Transitions
+
+| Transition | What happens |
+|---|---|
+| Opt-in or opt-out | Create or Delete in the same pass |
+| A NIC's winning source changes (for example, vmnetcfg arrives) | The same pass replaces the addresses with an Update |
+| VM recreated with the same name | Stale until the GC deletes the old object. The deletion requeues by name, and the next pass does the Create |
+| Manual edit or deletion of our object | The watch requeues the VM; an Update reverts the edit or a Create recreates it |
+| A labeled copy appears or disappears | C3. When it is deleted, the resolver enqueues the victim; if the tombstone was lost, `ConflictRecheck` covers it |
+| Restart with another `--zone` | Each DNSEndpoint moves to the new FQDN (N Updates). ExternalDNS with `--policy=sync` deletes the old names only if its `--domain-filter` still covers them [Inference] |
+| Two active leaders | Update with resourceVersion: the old writer gets 409 and recomputes |
+| Restart or leader change | The per-key map starts empty, the initial list rebuilds it, and each current Warning is emitted once more |
+
+## 8. Deletion and cleanup
+
+### 8.1 Ownership table (`Classify`)
+
+| `vm-<name>` object in the VM's namespace | Ownership | Allowed writes |
+|---|---|---|
+| Does not exist | Absent | Create |
+| `ManagedLabel=vm-dns-controller` and a controller ownerRef with group `kubevirt.io`, kind `VirtualMachine`, `name == vmName` and `uid == liveUID` | Ours | Update, Delete |
+| The same, but `uid != liveUID` or `liveUID == ""` | Stale | None |
+| Label without a controller ownerRef; controller ownerRef of another kind or with another name; only a non-controller ownerRef; no label | Foreign | None |
+
+`SetControllerReference`, `CreateOrUpdate` and adoption are never used. With a label removed by hand, the object becomes Foreign (Warning `DNSEndpointNotOwned`), and the user puts the label back or deletes the object. The strict rule (label + ownerRef + name) stays, so the controller never adopts.
+
+### 8.2 Who cleans what
+
+| Case | Who | How |
+|---|---|---|
+| VM deleted | GC | Through the ownerRef, even if the controller is down. The reconcile only calls `Forget` |
+| VM with deletionTimestamp (retained by core finalizers) | Reconcile | Immediate Delete with preconditions (§6.2, step 2), except with the `orphan` finalizer (`--cascade=orphan` row) |
+| Opt-out, no IP, invalid name, or C3 without holding the name | Reconcile | Delete |
+| DNSEndpoint deleted or edited by hand | Reconcile | The watch requeues the VM, and a Create or an Update restores it |
+| VM recreated with the same name | GC, then reconcile | Stale until the GC deletion; then Create |
+| VM deleted with `--cascade=orphan` | Admin | While the VM has the `orphan` finalizer, the reconcile does not touch `vm-<name>` (§6.2, step 2) and the GC removes the ownerRef, as the deleter asked and as KubeVirt does with the VMI. The orphan stays published by ExternalDNS, counts as `orphaned` in `vmdns_dnsendpoints` and blocks a new VM with that name (C1). The README gives `kubectl get dnsendpoints -A -l dns.harvesterhci.io/managed-by=vm-dns-controller` to delete it by hand |
+| vm-dhcp disabled after use | Admin | The vm-dhcp chart ships its CRDs in `crds/` and has no hooks [Code] harvester/charts@14d4d29 charts/harvester-vm-dhcp-controller/crds/, and Helm never deletes those CRDs. The vmnetcfg objects stay served (`APIs.VMNetCfg` and `vmdns_source_enabled{source="vmnetcfg"}` stay true and 1) and stay `Allocated` with nobody maintaining them. They carry vm-dhcp's `OnRemove` finalizer (vm-dhcp-controller@a04e7de pkg/controller/vmnetcfg/controller.go:76,281), so a deletion leaves them in Terminating. §6.4 ignores a vmnetcfg with deletionTimestamp or with another VM's ownerRef. The README asks for `kubectl delete virtualmachinenetworkconfigs -A --all --wait=false` (or deleting the CRD): with that, source 1 stops hiding the agent's IP after the VLAN moves to external DHCP. Without that step, the frozen IP keeps winning. [PLAUSIBLE: what an add-on disable leaves in Harvester was not tested] |
+| kubeovn-operator disabled | Admin | The chart leaves the `Configuration` with `helm.sh/resource-policy: keep` [Code] harvester/charts@14d4d29 charts/kubeovn-operator/templates/configuration.yaml:9, and the CRD chart only ships `configurations.kubeovn.io` (charts/kubeovn-operator-crd/templates/crd.yaml). So `ips.kubeovn.io` stays served after the disable. If kube-ovn keeps running, the IPs stay up to date. If it was uninstalled, the remaining IPs win over the VMI, and §6.4 only discards those with deletionTimestamp. The README asks to delete the leftover `ips.kubeovn.io` objects or the CRD [Inference; untested] |
+| Add-on disabled | Admin | Helm deletes only what it installed, so the DNSEndpoints remain and keep resolving: this is the "disconnect" exit. To uninstall, the README gives a delete-by-label loop until it reaches 0. With `--policy=sync`, ExternalDNS then deletes the records |
+| Startup, shutdown, rollout or leader change | Nobody | There is never a bulk cleanup at startup or at exit |
+
+## 9. What is written
+
+A single object kind, always in the VM's namespace:
+
+```yaml
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: vm-web01                  # ObjectPrefix + VM name (≤ 66 characters, because the name is a DNS label)
+  namespace: prod                 # the VM's: a cross-namespace ownerRef counts as absent
+  labels:
+    dns.harvesterhci.io/managed-by: vm-dns-controller   # ExternalDNS --label-filter; cleanup selector
+  ownerReferences:
+  - apiVersion: kubevirt.io/v1
+    kind: VirtualMachine
+    name: web01
+    uid: <UID of the live VM>
+    controller: true              # no blockOwnerDeletion: no RBAC needed on virtualmachines/finalizers
+spec:
+  endpoints:                      # A first, then AAAA; sorted targets without duplicates; TTL always present
+  - {dnsName: web01.prod.vms.dc1.example.com, recordType: A,    recordTTL: 300, targets: [10.20.0.15, 10.30.0.7]}
+  - {dnsName: web01.prod.vms.dc1.example.com, recordType: AAAA, recordTTL: 300, targets: ["fd00:20::15"]}
+```
+
+- The ownerRef is literal, as in rwxnetwork, plus `controller: true` [Code] harvester/harvester@decdc74e pkg/controller/master/rwxnetwork/sharemanager.go:618-648.
+- Canonical spec: same input, same bytes. No annotations, timestamps or counters.
+- No `harvesterhci.io/vmName` label: the VM key comes from the object name.
+- No PTR endpoints.
+- `status` is never written. ExternalDNS writes `observedGeneration` there, and nobody reads it as "published".
+- Nothing is written to KubeVirt, vmnetcfg or Kube-OVN objects, and the RBAC grants no write verbs on them (#12495).
+
+## 10. Events, metrics and N17
+
+### 10.1 Events
+
+Warning only, on the VM, with fixed CamelCase reasons and no Normal events. Each Warning is emitted **only when** that VM's (State, Warning) pair **changes**. `Metrics.Report` compares it with the last complete pass and returns `emit`.
+
+| Reason | When | Message (never names another namespace or another object) |
+|---|---|---|
+| `DNSNameInvalid` | The VM name is not a DNS label, or the FQDN exceeds 253 | Which rule failed |
+| `DNSEndpointNotOwned` | `vm-<name>` exists and is not ours (C1) | "DNSEndpoint vm-<name> exists and is not managed by vm-dns-controller" |
+| `DNSNameConflict` | Another DNSEndpoint with our label publishes the FQDN (C3) | "<fqdn> is also published by another DNSEndpoint; kept" or "…; not published" |
+| `NoIPSource` | §10.3 rule | The NICs without a source and which source would provide one |
+| `DNSEndpointRejected` | The apiserver rejected our object with 422 (§6.5) | The apiserver message |
+
+- Repeating the notice on every pass cost a PATCH of the event counter each time it went through the correlator. With the gate, a VM with a stable problem generates a single event.
+- The "already warned" memory is the same per-key map that feeds `vmdns_vms`. It is derived state: its only writer is `OnChange`, and the initial list rebuilds it. It adds no new state owner.
+- Cost: after a restart or a leader change, each current notice is emitted once more. The client-go correlator bounds it: a burst of 25 and then 1 every 300 s per object [Code] kubernetes/kubernetes@95543ece staging/src/k8s.io/client-go/tools/record/events_cache.go:47-48,70-82.
+- **Deviation** from emitting the Warning on every reconcile, a practice accepted because, without a status of one's own, there is nowhere to record that a notice was already sent. The in-memory map solves that without writing status. It also meets "Emit events only when state of the system changes" [Code] kubernetes/community@ca9c16c3 contributors/devel/sig-instrumentation/event-style-guide.md:16.
+- **Deviation** from a set of four reasons: there is a fifth reason, `DNSEndpointRejected`. Reporting a 422 as `DNSNameInvalid` misleads when the CRD rejects the object for another reason, such as copied types that drifted from the schema.
+- An event expires after one hour (`--event-ttl`). After that, the gauges are the durable signal.
+
+### 10.2 Metrics
+
+All carry the `vmdns_` prefix and none has per-VM labels. `metrics.New` runs in step 3 of §5.1, before the discovery gate, so all are exported at 0 from startup, also while the gate waits, except three. `vmdns_source_enabled` appears when the gate passes (step 4). `vmdns_dnsendpoints` and `vmdns_records` appear when the leader finishes syncing the caches.
+
+**Deviation** from the practice that all metrics are exported at 0 from startup. Reason: a 0 before having the data would assert something without knowing it. `vmdns_dnsendpoints` and `vmdns_records` come from a collector that reads the DNSEndpoint cache. That cache exists only in the leader, after `Start` (§5.1). A 0 before that sync would say "there are no orphans". In the pod that is not the leader there is no cache, and the alerts use `max`. `vmdns_source_enabled` before discovery would say "not served" without having asked. The alternative was to register the collector at startup and export 0 until the caches sync. It meets the letter of the practice, but adds a late `Bind` and a 0 that is not data. `vmdns_vms` (and the last-success timestamp, where 0 means "never") can start at 0, because they describe only this process; the collector and `vmdns_source_enabled` assert facts about the cluster.
+
+| Metric | Type | Source | Meaning |
+|---|---|---|---|
+| `vmdns_vms{state}` | gauge | Per-key map | Opted-in VMs that this process has already reconciled, by State (the 7 values of §4). It is 0 before the leader's first passes and in the pod that is not the leader (the map starts empty, §7.4); the alerts use `max` |
+| `vmdns_dnsendpoints{state}` | gauge | Collector at scrape time, over the unfiltered DNSEndpoint cache; only objects with ManagedLabel | `managed` (Ours), `stale` (Stale), `orphaned` (no ownerReference at all: orphaned by `--cascade=orphan` or created by hand) and `foreign` (any other form) |
+| `vmdns_records{type}` | gauge | The same collector, only `managed` objects | Published `A` and `AAAA` endpoints (managed DNSEndpoints by record type). One of our objects has at most one endpoint of each type, so it is the number of DNSEndpoints with each type |
+| `vmdns_writes_total{verb}` | counter | `apply` | Successful create, update and delete |
+| `vmdns_source_enabled{source}` | gauge | `SetSourceEnabled`, when the discovery gate passes (§5.1 step 4) | `vmnetcfg` and `kubeovn` (resource served, not just its group-version) and `static` (flag) |
+| `vmdns_reconcile_errors_total` | counter | `apply` | API errors that need attention: 422, RBAC, 5xx, 429 and timeouts. It does not count stale-cache results (§6.5) |
+| `vmdns_last_successful_reconcile_timestamp_seconds` | gauge | `OnChange` | Detects a stuck worker; the liveness probe does not see it |
+
+**The collector.** It lists from the cache the DNSEndpoints with ManagedLabel in all namespaces. For each one it takes `VMNameForObject(name)`, looks up the VM in the cache to get the live UID and applies `dns.Classify`. Result: `Ours` → `managed`, `Stale` → `stale`, `Foreign` without ownerReferences → `orphaned`, anything else → `foreign`. If the name does not have the `vm-` prefix (`ok == false`), the object cannot be ours: `Classify` is not called and the VM is not looked up, and it counts as `orphaned` if it has no ownerReferences and as `foreign` if it has any. For each `managed` object it adds its endpoints by `recordType` into `vmdns_records`.
+- It covers what no reconcile looks at: an object with our label whose VM no longer exists stays published by ExternalDNS (the label filter lets it through). The `not_owned` state only appears while a VM with that name exists.
+- Cost: one in-memory pass per scrape, O(number of DNSEndpoints).
+- It is registered in the own registry, in the leader callback after `Start`. In the pod that is not the leader the `vmdns_dnsendpoints` and `vmdns_records` series do not exist, and the alerts use `max`.
+
+`writes_total` makes it possible to check in the scale test that the controller does not write in steady state; `source_enabled` shows which optional resources the discovery gate found.
+
+**Own registry**, like vm-dhcp's [Code] vm-dhcp-controller@a04e7de pkg/metrics/metrics.go:68. `metrics.NewRegistry()` registers `collectors.NewGoCollector()`, `collectors.NewProcessCollector(...)` (RSS, to track OOMs) and the lasso metrics with `lassometrics.MustRegisterWithWorkqueue(reg)`, which includes the workqueue ones (`workqueue_depth`, `workqueue_longest_running_processor_seconds`, …) [Code] harvester@e8653cce7 vendor/github.com/rancher/lasso/pkg/metrics/register.go:23-41. **Deviation** from enabling lasso metrics with `CATTLE_PROMETHEUS_METRICS=true`. Reason: that variable only registers in `prometheus.DefaultRegisterer` (register.go:13-17), a registry this process does not serve, because the design requires its own registry. `MustRegisterWithWorkqueue(reg)` registers the same metrics in the own registry. The chart does not set that variable. `/metrics` serves only the own registry.
+
+**Suggested alerts (README, not in the chart; the rules file is tested with `promtool test rules`, §12):**
+- restarts and OOMKilled; missing target;
+- `max(vmdns_vms{state=~"not_owned|name_conflict|rejected"}) > 0`; `max(vmdns_dnsendpoints{state=~"orphaned|foreign"}) > 0`; `vmdns_dnsendpoints{state="stale"} > 0` for 15 min (the GC is not progressing);
+- `increase(vmdns_reconcile_errors_total[15m]) > 0` (for example, RBAC removed on `dnsendpoints`). An isolated 409 does not fire it, because it does not count (§6.5);
+- stuck worker: `max(workqueue_longest_running_processor_seconds) > 300`, or `time() - max(vmdns_last_successful_reconcile_timestamp_seconds) > 900 and on() max(workqueue_depth) > 0` for 15 min. The second one requires pending work because `OnChange` only runs on events: in a quiet cluster up to the lasso resync (600 min) can pass without any pass, and an age-only alert would fire falsely.
+
+**Logs.** logrus with the fields `vm`, `fqdn`, `state` and `action`. The details of a conflict (namespace, name and UID of the other claimants) go only to the log at info level, which only admins read. Each write is logged at info level and decisions without a write at debug level; in steady state there is nothing at info level per pass.
+
+### 10.3 N17 without noise
+
+N17 is a VLAN NIC with external DHCP or a static IP and no guest agent. No source has the address, so it cannot be resolved, only reported. The README states this limitation. `Decide` applies this table when step 6 of §6.2 finds no addresses. Rows are evaluated in order and the first one that matches wins:
+
+| Condition | State | Warning | Requeue |
+|---|---|---|---|
+| No eligible NIC (pod network only) | `no_ip_source` | `NoIPSource`: "no interface on a VM network" | None |
+| VMI nil (stopped), VMI with deletionTimestamp (shutting down), or with a phase other than Running | `waiting` | None | None; the VMI watch fires again |
+| Running with `AgentConnected=True` | `waiting` | None | None: the agent is there, but the guest has no address yet |
+| Running, without `AgentConnected`, with non-empty `status.guestOSInfo.name` | `waiting` | None | None: this VMI already saw an agent (reboot inside the guest, agent restarting); the reconnection updates the VMI and triggers another pass |
+| Running, without `AgentConnected`, `Now - runningSince < AgentGrace` | `waiting` | None | `AgentGrace - elapsed` |
+| Running, without `AgentConnected`, `Now - runningSince >= AgentGrace` | `no_ip_source` | `NoIPSource`: "interfaces <unsourced> have no IP source: no Managed DHCP, no Kube-OVN IP, no guest agent" | None |
+
+- `runningSince` comes from `status.phaseTransitionTimestamps[phase=Running]`; if there is no Running entry, from `vmi.CreationTimestamp` (without this, the elapsed time would be infinite). `AgentConnected` comes from `status.conditions` [Code] harvester@e8653cce7 vendor/kubevirt.io/api/core/v1/types.go:279,283,704.
+- **Why the deletionTimestamp row.** A VMI that is shutting down has a deletionTimestamp and stays in Running. The guest stops qemu-ga before the domain shuts down, and virt-handler removes `AgentConnected` as soon as the channel is not connected [Code] kubevirt/kubevirt@c3d19093 pkg/virt-handler/vm.go:785-798 (`RemoveCondition`, line 797). Without this row, the pass that change triggers would fall into the last row, and every orderly shutdown of a VLAN VM with an agent would emit a false `NoIPSource`. Source 3 of §6.4 already discards that VMI; the table treats it the same way. The window between the agent stopping and the domain shutting down is not measured; the row does not depend on its length.
+- **Why the `guestOSInfo` row.** A reboot from inside the guest keeps the VMI: the phase does not leave Running and `runningSince` stays at the original start. The agent disconnects and KubeVirt removes `AgentConnected`. If at that moment the IPs come out of `status.interfaces` (not verified), the VM would go straight to `no_ip_source`. Only virt-handler writes `status.guestOSInfo`, from agent data, and it never empties it: it only overwrites it when the agent reports a non-empty, different OS name (vm.go:690-701); the domain's `OSInfo` comes from the agent updates (pkg/virt-launcher/notify-client/client.go:480-483). With that, N17 is inferred only if the agent was never seen on this VMI. Limit: an agent that does not report the OS leaves the field empty, and its VM goes back to the previous behavior on a reboot inside the guest.
+- **Deviation** from limiting `NoIPSource` to the N17 case: the first row emits `NoIPSource` for an opted-in VM that has only the pod network. Reason: that limit exists to avoid false notices during startup, and this row comes from the VM spec, with no startup window and no grace period. Without the notice, a VM that asked for registration would never get it and nothing would say so. The message distinguishes the case ("no interface on a VM network").
+- The rule applies only if the VM publishes no address. A VM with one NIC with a source and another in the N17 situation publishes the first and warns about nothing; the missing NIC shows in the content of the DNSEndpoint.
+- `AgentGrace` is 5 min. It is not measured, so it stays an internal constant.
+- After the notice there is no periodic requeue. With the §10.1 gate, the Warning is emitted once per transition, and `vmdns_vms{state="no_ip_source"}` stays as the durable signal.
+- The README lists the limit and the paths that exist: corporate DHCP with DDNS and self-registration of AD-joined guests, outside Harvester; guest agent; Managed DHCP; the `static-ip` source (off by default; whether VMs on a VLAN carry the annotation is an open question, §13).
+
+## 11. RBAC and configuration
+
+### 11.1 RBAC
+
+ClusterRole `harvester-vm-dns-controller`. It is justified because there are VMs in all namespaces.
+
+| apiGroups | resources | verbs |
+|---|---|---|
+| `kubevirt.io` | virtualmachines, virtualmachineinstances | get, list, watch |
+| `network.harvesterhci.io` | virtualmachinenetworkconfigs | get, list, watch |
+| `kubeovn.io` | ips | get, list, watch |
+| `externaldns.k8s.io` | dnsendpoints | get, list, watch, create, update, delete |
+| `""` | events | create, patch |
+
+- Role in `kube-system`, vm-dhcp style and not a ClusterRole with `*`: `coordination.k8s.io` leases with get, create and update [Code] harvester/charts@e082426b charts/harvester-vm-dhcp-controller/templates/rbac.yaml:110-153.
+- Nothing on Secrets, CRDs, `dnsendpoints/status` or `*/finalizers`, and no write verb on `kubevirt.io`.
+- Discovery needs no extra RBAC (`system:discovery`).
+- Rules on absent CRDs do no harm, and they avoid changing the chart when an add-on is enabled later.
+
+### 11.2 Configuration
+
+| Chart value | Flag / env | Default | Effect | Test that proves it |
+|---|---|---|---|---|
+| `zone` | `--zone` / `VMDNS_ZONE` | None; the chart uses `required` | Zone of every FQDN | Unit (`NormalizeZone`, `FQDN`), envtest |
+| `recordTTL` | `--record-ttl` | 300 | `recordTTL` of each endpoint | Unit (`Endpoints`) |
+| `sources.staticIP` | `--static-ip-source` | false | Enables source 4 | §6.4 table, envtest |
+| `debug` | `--debug` | false | Log level | — |
+| — | `--no-leader-election` | false | Development only | — |
+| — | `--kubeconfig`, `--http-address` | in-cluster, `:8080` | Development and ports | — |
+| `image`, `resources`, `nodeSelector`, `tolerations` | — | §3 | Standard chart values | Install in k3d |
+
+Internal constants, which are not flags until measured: QPS 20 and Burst 40, timeout 60 s, 2 workers, `AgentGrace` 5 min, `ConflictRecheck` 5 min, discovery poll 60 s, label keys and `ObjectPrefix`. Each one carries the comment `Not exposed as flags until the 1k/10k test measures them.`
+
+There are only four user-facing values. Each documented flag has a test that proves its effect. The zone is mandatory and has no default: a wrong default zone would publish into someone else's DNS.
+
+### 11.3 Required ExternalDNS configuration (goes in the README; the controller does not check it)
+
+- `--source=crd` and `--label-filter=dns.harvesterhci.io/managed-by=vm-dns-controller`. Without the filter, any DNSEndpoint with the same name, type and TTL is silently merged with ours.
+- **Instance dedicated to the VM zone.** `--label-filter` is a single flag per instance and applies to all its sources, Services included [Code] kubernetes-sigs/external-dns@c40894ac source/service.go:117. A single instance with `--source=service` would stop publishing the Services that do not carry our label.
+- `--domain-filter=<zone>`, a `--txt-owner-id` specific to this instance, and `--policy=sync` for the §6.3 lifecycle. `--policy` has no default, and with `upsert-only` old records remain.
+- ExternalDNS v0.24.0 or later, which ships the CRD validation the output is tested against. When upgrading ExternalDNS, the CRD is reapplied by hand because Helm does not upgrade CRDs.
+- The other instances (for example, the one from KB #124 for LB Services) exclude the VM zone (`--exclude-domains=<zone>`) and use another `--txt-owner-id`.
+- `--kube-api-qps` and `--kube-api-burst` sized for the number of VMs. With the client-go defaults (5 QPS, burst 10), 1,000 writes take about 200 s.
+
+## 12. Test plan
+
+**Pure table tests (`pkg/dns`, testify): they come first and are the majority.**
+
+| Function | Rows |
+|---|---|
+| `NormalizeZone`, `FQDN` | Valid; trailing dot; uppercase zone; empty; label of 63 and of 64; FQDN of 253 and of 254; VM name with a dot; numeric first character (RFC 1123 allows it); `_`, `*` and non-ASCII |
+| `VMKeyForFQDN` | Round trip with `FQDN`; another zone; zone suffix without a label boundary (`xvms.example.com`); 1 or 3 labels; invalid label; trailing dot; uppercase |
+| `ObjectName`, `VMNameForObject` | Round trip; no prefix; only the prefix |
+| `FQDNsOf` | Without ManagedLabel → nil; uppercase; trailing dot (`web01.prod.zone.` gives the same key as `web01.prod.zone`); surrounding spaces; two endpoints A and AAAA with the same name |
+| `Classify` | Each row of §8.1, including `kubevirt.io` ownerRef in v1 and v1alpha3, non-controller ownerRef, another label value and `liveUID == ""` |
+| `Addresses` | Precedence matrix (4 sources × present/absent per NIC); MAC from the spec or from the annotation; spec MAC in uppercase or with hyphens, copied as-is to the vmnetcfg `status.macAddress` and to the Kube-OVN `spec.macAddress`: the `Allocated` vmnetcfg is ignored and the NIC falls to source 3, while Kube-OVN joins anyway; vmnetcfg with deletionTimestamp, without ownerReferences or with another VM's UID (ignored); Kube-OVN IP with deletionTimestamp (ignored); MAC that does not parse (does not join by MAC, does join by name in the VMI); broken annotation JSON; vmnetcfg Pending and Stale; Kube-OVN v4+v6; VMI outside Running; VMI IPv6 discarded; static on and off; invalid strings; loopback, 169.254, fe80, multicast and `::` discarded; RFC 1918 and ULA kept; IPv6 with mapped IPv4; pod network excluded; guest-only interface excluded; same output with any permutation of the input slices |
+| `Endpoints` | Order, deduplication, A/AAAA split, TTL present, empty → nil; golden JSON bytes |
+| `Decide` | One row per branch of §6.2 and §10.3: opt-out with Ours/Foreign/Absent; deletionTimestamp; deletionTimestamp with the `orphan` finalizer and `Ours` (`None`, State `""`, no Warning); invalid name; Stale; Foreign; no NIC; stopped; VMI in Running with deletionTimestamp and without `AgentConnected`, long after the grace period (`waiting`, no Warning or requeue); Running without `AgentConnected` with `guestOSInfo.name` set, past the grace period (`waiting`); Running without a Running entry in `phaseTransitionTimestamps` (the grace period counts from `creationTimestamp`); starting within and past the grace period; agent connected; C3 keeps and C3 does not add; published with Create, Update and None. Each row checks Action, State, Warning reason and RequeueAfter. Property: calling twice with the same input gives the same result |
+| `resolveByName`, `resolveIP`, `resolveEndpoint` | Each row of §5.4, with object and with `obj == nil`: VMI and vmnetcfg with nil give `ns/name`; IP with nil gives nothing; DNSEndpoint with nil and the `vm-` prefix gives the VM, without the prefix gives nothing; DNSEndpoint with ManagedLabel also gives the victim through `VMKeyForFQDN` |
+| `Metrics.Report` | First state with a Warning → emits; same pair → does not emit; the message changes (from "kept" to "not published") → emits; goes through a state without a Warning and back → emits; `Forget` deletes the entry |
+| Collector | Object Ours, Stale, without ownerReferences, with an ownerRef of another kind, without label (does not count), with the VM absent; name without the `vm-` prefix without ownerReferences (`orphaned`) and with some (`foreign`); `vmdns_records` counts A and AAAA only from `managed` objects |
+
+**Reconcile tests (`pkg/controller/vm`, fake clientset with fakeclients adapters, Harvester style):**
+- Create with label and ownerRef in a single call; second pass without writes.
+- An Update reverts a manual edit.
+- Delete carries UID and resourceVersion preconditions.
+- Foreign and Stale objects get zero writes, and so does the `Ours` object of a VM with deletionTimestamp and the `orphan` finalizer.
+- A `PrependReactor` for each §6.5 error class checks the returned error or nil, that a transient error emits no event and does not change `vmdns_vms`, and that a 422 gives `rejected` and `DNSEndpointRejected`. It also checks the "Counts" column: AlreadyExists on Create, 409 or NotFound on Update and 409 on Delete return an error without moving `vmdns_reconcile_errors_total`; a Forbidden by RBAC and a 422 move it; a Forbidden with the NamespaceTerminating cause does not.
+- The fake recorder sees exactly the expected reasons, once per transition.
+- `EnqueueAfter` is called with the expected delays (fake VM controller).
+- Permuted event order: VMI before vmnetcfg, Kube-OVN IP before the VMI. The final result is the same.
+
+**Discovery tests (`pkg/config`, fake discovery):** the API cut off for a moment. A discovery that fails N times with a connection error during the gate: the process does not exit, `/healthz` answers, `/readyz` stays at 503 until the gate passes. The same during the `WaitForAPIChange` poll: the error does not count as a change and the task does not end. NotFound for an optional group-version is "not served", not an error. `kubeovn.io/v1` served only with `configurations` (what the installer leaves without Kube-OVN): `KubeOVNIP=false`, no error. `ips` appears in that same group-version: `WaitForAPIChange` returns the change.
+
+**envtest (kube-apiserver 1.36, the exact v0.24.0 DNSEndpoint CRD, and the VM and VMI CRDs exported from a Harvester of the target version):**
+- Every shape we produce is accepted: A, AAAA, 63-character label and 253-character FQDN.
+- Zero writes in steady state. It detects any CRD default that causes an Update loop.
+- The copied Go types round-trip against the CRD, and a field the CRD defines and our type lacks fails the test.
+- A concurrent Update gets 409 and converges.
+- Restart in the middle of loading N VMs: the records of VMs that did not change are not deleted, and every object always has label and ownerRef.
+- Two writers without leader election (two Handlers on the same apiserver): stable result, the 409s are retried and foreign objects stay intact.
+- DNSEndpoint CRD absent: `/readyz` returns 503 and `/metrics` already serves the `vmdns_*` series at 0, without `vmdns_source_enabled`, `vmdns_dnsendpoints` or `vmdns_records`. When the CRD is created it becomes ready and `vmdns_source_enabled` appears with what discovery returned.
+- vmnetcfg CRD created later: the process exits and comes back with the cache.
+- CRD `configurations.kubeovn.io` installed without `ips.kubeovn.io`: `Start` completes, without an IP cache, and `vmdns_source_enabled{source="kubeovn"}` reads 0. When `ips.kubeovn.io` is created, the process exits and comes back with the cache.
+- `/metrics` serves `workqueue_depth` of the lasso queues after `Start`. It fails if some dependency called `workqueue.SetProvider` earlier.
+- Real recorder: `Management.NewRecorder` emits a Warning on a VM and a `core/v1` Event appears in the VM's namespace with `involvedObject.kind=VirtualMachine`. It fails if `config.Scheme` does not register kubevirt.io/v1; `record.NewFakeRecorder` does not build the reference and does not detect it.
+
+**k3d (the chart as published, real GC, ExternalDNS v0.24.0 with the inmemory provider):**
+- The ClusterRole is sufficient (if a verb is missing, the suite fails) and minimal (reviewed by hand).
+- When the VM is deleted, the GC deletes the DNSEndpoint and ExternalDNS deletes the record.
+- With `--label-filter`, a DNSEndpoint without the label is not published.
+- C3 end to end.
+- Orphan with `--cascade=orphan`, with a test finalizer that holds the VM in Terminating like the core ones: the DNSEndpoint still exists, without ownerRef, `vmdns_writes_total{verb="delete"}` does not change and `vmdns_dnsendpoints{state="orphaned"}` goes to 1. Everything stays the same after removing the test finalizer and after the VM disappears.
+- When the add-on is disabled the records remain, and the README uninstall loop reaches 0.
+- With the add-on disabled, delete a VM and then a namespace with VMs: both finish deleting (no finalizer of ours, https://github.com/harvester/harvester/issues/12425).
+- Remove the write verbs on `dnsendpoints` from the ClusterRole: `vmdns_reconcile_errors_total` rises on every pass that tries to write. `promtool test rules` proves that with that series the README errors alert fires, and that the stuck-worker alert does not fire with `workqueue_depth` at 0 even if the last success is hours old. Another `promtool` case: an isolated 409, with `vmdns_reconcile_errors_total` flat (the 409 does not count, §6.5) and an increase of `lasso_controller_total_handler_execution{has_error="true"}`, does not fire the errors alert.
+
+**CI matrix:** envtest and k3d run for Harvester N = v1.10 (today v1.10.0-rc4; the latest GA is v1.9.1, from 2026-11-10, per `gh api repos/harvester/harvester/releases/latest`) and N+1 (master). v1.9.x is not in the matrix. RKE2 is the same in origin/v1.10 and in master (v1.36.6+rke2r1, `scripts/version-rke2`), so envtest 1.36 works for both. Each version runs with its VM and VMI CRDs and real VMI fixtures exported from a cluster of that version in `test/fixtures/<version>/`: Managed DHCP, Kube-OVN, VLAN with agent, VLAN without agent, shutting down and after a reboot inside the guest. The `Addresses` and `Decide` tests also run on those fixtures.
+
+**CI greps:** there is no `OnRemove(`, `AddFinalizer`, `SetControllerReference` or `CreateOrUpdate` in `pkg/`, and the chart has no write verbs on `kubevirt.io`, `network.harvesterhci.io` or `kubeovn.io`.
+
+**e2e (on a Harvester cluster, with the vm-dhcp add-on pattern; before leaving experimental, Deviation in §3):** enable the add-on with a zone; VM with Managed DHCP: record before boot, kept when it is stopped; VM with Kube-OVN: record; VLAN VM with guest agent: record after boot, which disappears when it is stopped without any `NoIPSource`, a reboot from inside the guest does not emit `NoIPSource` either, and on a restart count writes and seconds of NXDOMAIN; VLAN VM without agent: `NoIPSource` exactly once after the grace period and no record; opt-out and VM deletion delete the record; disable the add-on and then delete a VM and a namespace (#12425).
+
+**Scale (before leaving experimental; Deviation in §3):** 1k and 10k synthetic VMs. Measure peak RSS against N, which sets the chart memory limit (§3); convergence after the load and after a restart; `apiserver_request_total` by verb and `vmdns_writes_total`, with zero writes in steady state; `lasso_controller_total_handler_execution{handler_name="vm-dns-controller",has_error="true"}` minus `vmdns_reconcile_errors_total`, which gives the frequency of stale-cache results (§6.5) only if the run had zero 422s and zero cache errors (any 422 fails the scale test); per-minute churn of VMI status; time from the VM to the DNS answer.
+
+## 13. Risks and open questions
+
+| Topic | Why it matters | How it closes |
+|---|---|---|
+| N17: VLAN without IPAM or agent | Those VMs are not registered. It is the main limit of the add-on | The README states it. Open question: whether `static-ip.harvesterhci.io/<nic>` is a valid source on VLAN without Managed DHCP. Until that is settled, source 4 stays off by default |
+| Rejecting VM names that are not DNS labels | VMs with dots or with names longer than 63 characters get no record. How many there are is not verified | Measure on real clusters. If it bothers users, sanitize with a winner per namespace (the claimants and a total order go into `Decide`, and the shell does not change) |
+| Name overrides (annotation or `spec.hostname`) | They reintroduce collisions between VMs and, with them, the claims machinery, including the loser that waits forever | Possible stage 2, only on a user request: the claimants and a total order go into `Decide`, and the shell does not change |
+| IP gap on restarts with the VMI as the only source | NXDOMAIN during boot with `--policy=sync` | Measure with the e2e. If it hurts, a "hold" rule: while the VMI exists without an IP, keep the targets of our DNSEndpoint. It needs no memory, but contradicts F5 |
+| Shape of `ips.kubeovn.io` for secondary NICs | In v1.14.10, `IPSpec` also has `AttachIPs` and `AttachMacs` [Code] harvester@e8653cce7 vendor/github.com/kubeovn/kube-ovn/pkg/apis/kubeovn/v1/ip.go:35,37. If a NIC appears there and not as its own IP, the join by `spec.macAddress` does not find it [Inference] | Lab test with the Kube-OVN version of v1.10/v1.11 |
+| vm-dhcp or kubeovn-operator disabled after use | The frozen vmnetcfg objects or IPs that remain win over the agent's IP (§8.2). The deletionTimestamp and ownerRef check covers only part of it | Lab test: disable each add-on with registered VMs and see which objects and CRDs remain. Then decide whether the README is enough |
+| VMs with only the pod network | They stay in `no_ip_source` without a record. It can surprise someone who uses only the management network | README in a visible place. Measure on real clusters how many opted-in VMs have no Multus NIC |
+| VM labels: whether the UI puts them in the VM metadata or only in the template | Opt-in UX. `kubectl` works either way | Read harvester-ui-extension or test in a lab |
+| DNSEndpoint v0.24.0 CRD defaults | If they change the stored spec, there is an Update loop | Steady-state test in envtest |
+| `AgentGrace` and `ConflictRecheck` | N17 noise versus delay; cost of rechecking | Measure the agent connection time after Running |
+| Churn of the VMI `status.interfaces` and memory with full caches at 1k/10k | No-op passes; the chart ships without a memory limit (§3) | Scale test, which sets the limit |
+| In-memory notices only (per-transition events + gauges) | It is a known limitation that the VM owner loses the signal when the event expires. It is an open question whether that is acceptable without a status | The least invasive alternative is an annotation on our DNSEndpoint, which does not cover VMs without a DNSEndpoint |
+| No N6 webhook | A namespace-to-suffix admission check is a common safeguard | With derived names there is no suffix to choose; the remaining risk is RBAC on `dnsendpoints` (N21) |
+| N20: restoring or cloning a VM | With derived names it cannot duplicate an FQDN. A restore that recreates the VM with the same name goes through Stale | Document. The records are rebuilt from the VMs (DR) |
+| N28: one zone per cluster and one `--txt-owner-id` per instance | If two clusters share a zone, they collide without notice | README |
+| Names of the repo, of the `dns.harvesterhci.io` label prefix and of the image | Naming | Open |
+
+## 14. Alternatives considered
+
+### 14.1 Rejected approaches
+
+| Alternative | Why it is rejected |
+|---|---|
+| Name override through the `dns.harvesterhci.io/hostname` annotation, with winner election and retries | It reintroduces collisions inside the namespace, and with them the winner, the peers, the holders, the moderate-delay waits, the fan-out and the defect of the loser that waits forever. The retry was a fixed 10 s without backoff, also for a foreign claim, where a wait of minutes is needed. Nobody asked for it |
+| Holders found with a per-namespace `List` on every pass, plus a 10 s `BlockedRetry` | O(N) per pass, does not see other namespaces, and repeats the scan forever for a foreign claim. The cluster-wide `byFQDN` index stays |
+| A single `relatedresource` resolver with a type switch | `Watch` passes the same resolver to all watched controllers (changeset.go:52-56), and lasso calls the handler with `obj == nil` when the key is not in the cache (controller.go:239-249, sharedhandler.go:80-98). With a single type switch, `nil` returned nothing, so the `nil` path did not cover lost tombstones. With one resolver per type it does for VMI, vmnetcfg and `vm-<name>`. It does not for the IP, which is cluster-scoped and whose name is not parsed, or for the C3 victim, which `ConflictRecheck` covers (§5.4) |
+| Normalizing MACs on the vmnetcfg side | vm-dhcp stores the lease under the literal string (vmnetcfg/controller.go:204, ippool.go:44, dhcp.go:130) and looks up each request by `ClientHWAddr.String()` (dhcp.go:206-209). Canonicalizing that side published an IP the guest never receives and hid the agent's IP. Kube-OVN keeps `CanonicalMAC` on both ends (§6.4) |
+| Discovery by group-version | The installer always creates the ManagedChart `kubeovn-operator-crd` (cos.go:754-771), whose only CRD is `configurations.kubeovn.io` in `kubeovn.io/v1` (crd.yaml:7-17,1310). With a per-GV check, `KubeOVNIP` was true without `ips.kubeovn.io` and `Start` hung. In harvester/charts@e082426, `network.harvesterhci.io/v1alpha1` is served only by the two vm-dhcp CRDs (the harvester-network-controller CRDs are in v1beta1), so there the GV was enough, but the rule is the same for all three (§5.1) |
+| Deleting the record on `deletionTimestamp` also with `--cascade=orphan` | Step 2 used to delete it if it ran before the GC, against the documented `--cascade=orphan` semantics. Now `Decide` returns `None` with the `orphan` finalizer even if the object is ours, and the GC leaves it orphaned (§6.2). This honors `--cascade=orphan` and still deletes promptly when core finalizers retain a VM. If the VM cache runs ahead of the DNSEndpoint cache, the Delete resourceVersion precondition gives 409 |
+| vmnetcfg index by `spec.vmName` | The name equal to the VM's is not a coincidence: it is the contract vm-dhcp itself uses, which creates the vmnetcfg with `Name: vm.Name` and looks it up with `vmnetcfgCache.Get(vm.Namespace, vm.Name)` [Code] vm-dhcp-controller@a04e7de pkg/controller/vm/common.go:33, pkg/controller/vm/controller.go:124. `spec.vmName` is immutable and holds the same value (pkg/apis/network.harvesterhci.io/v1alpha1/virtualmachinenetworkconfig.go:43-45). Also, the mapping by name is what lets `resolveByName` enqueue the VM with `obj == nil` (§5.4); an index on a spec field would need the deleted object. A Get is enough |
+| NIC annotation, with "first NIC in the spec" as default | It can publish the pod IP (it does not exclude the pod network), and adds a configuration key. This design publishes the union of the Multus NICs |
+| `--default-opt-in` | It publishes names nobody asked for into a corporate zone, and is a second form of opt-in |
+| Reorderable `--sources` | More API and more tests per flag, without a real case. The N1 precedence is fixed |
+| `--ttl 0` to omit the TTL | The explicit TTL prevents ExternalDNS from using TTL 0 and prevents different TTLs on the same name |
+| `harvesterhci.io/vmName` label | The object name already gives the VM key |
+| Core with its own structs (`VMFacts`, `Observation`) | A conversion layer without benefit: depguard already keeps clients out of `pkg/dns`, and the kubevirt.io/api types are data |
+| Fallback MAC from the VMI status | It skips the `harvesterhci.io/mac-address` annotation, which is vm-dhcp's source before the first boot |
+| A provisional "generous" memory limit | It is still an unmeasured number |
+| Running the 1k/10k test before publishing the experimental release | The add-ons HEP does not require it for that stage; it stays a requirement for preview |
+| Optional ServiceMonitor | Harvester's vm-dhcp does not ship one. It can be added later, conditional on `monitoring.coreos.com/v1` existing |
+| Forcing `os.Exit(1)` before cancelling the context | It skips `ReleaseOnCancel` (leader.go:128) and the new pod waits for the Lease to expire |
+| Setting `CATTLE_PROMETHEUS_METRICS=true` in the chart and keeping the default registry | The process uses its own registry, and the variable calls the same registration function on `prometheus.DefaultRegisterer` (register.go:12-16,24-41). The own registry costs one call plus the Go and process collectors |
+| Exporting the collector series at 0 until the cache syncs | A 0 without a cache asserts "no orphans" without knowing it, and adds a late `Bind` (§10.2) |
+| Exporting `vmdns_source_enabled` at 0 before the gate | It would say "not served" without having asked discovery |
+| Declaring that the `vmdns_*` series appear only after the gate | It extended the deviation to all series and left a pod that waits for the DNSEndpoint CRD without `vmdns_*`, which can last if ExternalDNS is installed later |
+| `SetSourceEnabled(config.APIs)` | `pkg/config` imports `pkg/metrics` through `Management.Metrics`, and the reverse import is a cycle that Go does not compile. It takes a `map[string]bool`, the shape `New` already had |
+| A sustained errors alert instead of not counting stale-cache results | A threshold that tolerates repeated 409s also delays detecting a removed RBAC rule, and the frequency of those 409s is not measured (§6.5) |
+| Raising the last-success alert threshold above the resync (more than 600 min) | The alert would stop being useful. The pending-work condition is used instead (§10.2) |
+| Removing `NoIPSource` for VMs without a Multus NIC | The case comes from the spec, has no startup window, and without a notice the VM would never get a record without anything saying so. It stays a deviation (§10.3) |
+| `ToASCII` in `FQDNsOf` | The v0.24.0 CRD pattern already rejects non-ASCII, and §11.3 requires that version |
+| Having the controller detect a foreign DNSEndpoint without the label that publishes our FQDN (C4) | The controller cannot see the flags of ExternalDNS, which the user installs and configures (F3). `--label-filter` is a requirement in §11.3, and k3d proves that an object without the label is not published (§12) |
+
+### 14.2 Deviations from common controller practice
+
+| Deviation | Where |
+|---|---|
+| No index from claimed FQDN to VMs and no winner: names are injective | §5.3, §7.1 |
+| The FQDN index over DNSEndpoints only includes labeled objects, because `--label-filter` is required | §5.3, §7.2 C4 |
+| Events per transition, remembered in memory, instead of on every reconcile | §10.1 |
+| Fifth reason, `DNSEndpointRejected` | §6.5, §10.1 |
+| No memory limit until the 1k/10k test | §3 |
+| e2e on a Harvester cluster and scale test outside the experimental MVP (requirement for preview) | §3, §12 |
+| `NoIPSource` also for an opted-in VM without a Multus NIC | §10.3 |
+| No `harvesterhci.io/vmName` label | §9 |
+| No LB controller | §2.2 |
+| `vmdns_source_enabled` appears when the discovery gate passes, and `vmdns_dnsendpoints` and `vmdns_records` when the leader syncs; the other `vmdns_*` series are exported at 0 from step 3 of §5.1, before the gate | §5.1, §10.2 |
+| lasso metrics with `MustRegisterWithWorkqueue(reg)` in the own registry, instead of `CATTLE_PROMETHEUS_METRICS=true` | §10.2 |
+
+The per-type record gauge (`vmdns_records{type}`) and the N/N+1 CI matrix with real VMI fixtures follow common practice; they are not deviations.
+
+**Machinery this design does not need:** the index from claimed FQDN to VMs and LBs, the total order, the winner and the fan-out (§7.1); two of the three `EnqueueAfter` delays of a multi-claimant design (`ConflictRecheck` remains, and separately `AgentGrace`); the LB controller and the ranking across kinds; the metric of names waiting, because that wait cannot happen; the `harvesterhci.io/vmName` label; the N6 webhook.
+
+### 14.3 Defects this design avoids
+
+| Defect avoided | Property |
+|---|---|
+| No metric for labeled DNSEndpoints without ownerRef (orphans of `--cascade=orphan` with no VM) | The `vmdns_dnsendpoints{state}` collector over the unfiltered cache, with the `stale` state for a stuck GC (§10.2) |
+| A Warning on every pass, bounded only by the client-go correlator | Warnings only on transition, through the per-key map already in `pkg/metrics`, with no new state owner. It compares (State, Warning) and not only State, so the change from "kept" to "not published" is visible (§6.1 steps 4-5, §10.1) |
+| Dead branch: Update "if ManagedLabel is missing" when `Classify` already returns Foreign without the label | Update changes only the spec and does not check the label (§6.2 step 8) |
+| Every 422 reported as `DNSNameInvalid` | Reason `DNSEndpointRejected` and State `rejected` (§6.5, §10.1) |
+| No test of two writers without leader election | envtest case (§12) |
+| The gauge updated even when the pass ended in a transient error | The state is reported only on complete passes (§6.1) |
+| `Classify` needed the VM and did not work for the collector | Signature with `liveUID` (§4) |
+| The Kube-OVN MAC join might miss NICs listed in `AttachMacs` (v1.14.10) | Open question with a lab test (§13) |
+| A VM with only the pod network stays in `no_ip_source` without a record, which can surprise | The exclusion stays. The README states it in a visible place (§3, §6.4) and §13 has a row |
+
+### 14.4 Unverified points
+
+- The window between the agent stopping and the domain shutting down, and whether a reboot inside the guest empties `status.interfaces`. The two N17 rows (§10.3) are correct with either result.
+- How Kube-OVN writes `spec.macAddress` (`CanonicalMAC` stays on both ends, [Inference]).
+- What a disable of vm-dhcp or kubeovn-operator leaves in a Harvester cluster (§8.2, §13).
+- How many stale-cache 409s happen with real churn. The scale test measures it with `handler_name="vm-dns-controller",has_error="true"` minus `vmdns_reconcile_errors_total`, valid only without 422s or cache errors (§12).
+- That the Kube-OVN deployment creates `ips.kubeovn.io` ([Inference]: no chart in harvester/charts@e082426 ships it).
