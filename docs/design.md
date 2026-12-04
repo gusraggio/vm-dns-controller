@@ -749,8 +749,8 @@ There are only four user-facing values. Each has a test that proves its effect, 
 
 | Function | Rows |
 |---|---|
-| `NormalizeZone`, `FQDN` | Valid; trailing dot; uppercase zone; empty; label of 63 and of 64; FQDN of 253 and of 254; VM name with a dot; numeric first character (RFC 1123 allows it); `_`, `*` and non-ASCII |
-| `VMKeyForFQDN` | Round trip with `FQDN`; another zone; zone suffix without a label boundary (`xvms.example.com`); 1 or 3 labels; invalid label; trailing dot; uppercase |
+| `NormalizeZone`, `FQDN` | Valid; trailing dot; uppercase zone; empty; VM name of 58 and of 59; label of 64; FQDN of 248 and of 249; zone of 244 and of 245; VM name with a dot; numeric first character (RFC 1123 allows it); `_`, `*` and non-ASCII; xn-- label that is not valid IDNA (`xn--h09b`, rejected); valid IDNA (`xn--mnchen-3ya`) and `vm--01` (accepted) |
+| `VMKeyForFQDN` | Round trip with `FQDN`; another zone; zone suffix without a label boundary (`xvms.example.com`); 1 or 3 labels; invalid label; trailing dot; uppercase; VM name of 58 and of 59; FQDN of 248 and of 249 |
 | `ObjectName`, `VMNameForObject` | Round trip; no prefix; only the prefix |
 | `FQDNsOf` | Without ManagedLabel → nil; uppercase; trailing dot (`web01.prod.zone.` gives the same key as `web01.prod.zone`); surrounding spaces; fullwidth letters and ß mapped to ASCII as the planner does (`web01`, `strasse`); a label ToASCII reports as invalid (`VM--01.`) kept as `vm--01`; two endpoints A and AAAA with the same name |
 | `Classify` | Each row of §8.1, including `kubevirt.io` ownerRef in v1 and v1alpha3, non-controller ownerRef, another label value and `liveUID == ""` |
@@ -763,25 +763,32 @@ There are only four user-facing values. Each has a test that proves its effect, 
 
 **Reconcile tests (`pkg/controller/vm`, fake clientset with fakeclients adapters, Harvester style):**
 - Create with label and ownerRef in a single call; second pass without writes.
-- An Update reverts a manual edit.
+- An Update reverts a manual edit (`OnChange` called directly; the watch that triggers it is an envtest case).
 - Delete carries UID and resourceVersion preconditions.
 - Foreign and Stale objects get zero writes, and so does the `Ours` object of a VM with deletionTimestamp and the `orphan` finalizer.
-- A `PrependReactor` for each §6.5 error class checks the returned error or nil, that a transient error emits no event and does not change `vmdns_vms`, and that a 422 gives `rejected` and `DNSEndpointRejected`. It also checks the "Counts" column: AlreadyExists on Create, 409 or NotFound on Update and 409 on Delete return an error without moving `vmdns_reconcile_errors_total`; a Forbidden by RBAC and a 422 move it; a Forbidden with the NamespaceTerminating cause does not.
+- A labeled object of the same name in another namespace that publishes the FQDN is a claimant: with our object, "kept" and no write; without it, "not published" and no write.
+- A `PrependReactor` for each §6.5 error class checks the returned error or nil, that a transient error emits no event and does not change `vmdns_vms`, and that a 422 gives `rejected` and `DNSEndpointRejected`. It also checks the "Counts" column: AlreadyExists on Create, 409 or NotFound on Update and 409 on Delete return an error without moving `vmdns_reconcile_errors_total`; a Forbidden by RBAC and a 422 move it; a Forbidden with the NamespaceTerminating cause does not. Every row also checks that `vmdns_writes_total` does not move, since no write succeeds.
 - The fake recorder sees exactly the expected reasons, once per transition.
 - `EnqueueAfter` is called with the expected delays (fake VM controller).
 - Permuted event order: VMI before vmnetcfg, Kube-OVN IP before the VMI. The final result is the same.
 
-**Discovery tests (`pkg/config`, fake discovery):** the API cut off for a moment. A discovery that fails N times with a connection error during the gate: the process does not exit, `/healthz` answers, `/readyz` stays at 503 until the gate passes. The same during the `WaitForAPIChange` poll: the error does not count as a change and the task does not end. NotFound for an optional group-version is "not served", not an error. `kubeovn.io/v1` served only with `configurations` (what the installer leaves without Kube-OVN): `KubeOVNIP=false`, no error. `ips` appears in that same group-version: `WaitForAPIChange` returns the change.
+**Discovery tests (`pkg/config`, a real discovery client against a fake apiserver):** a discovery that fails N times keeps the gate waiting, and the gate passes once the API is served; the gate delay doubles and stops at its maximum; a hung request ends with the context; an ended context ends the gate with its error and no discovery warning. During the `WaitForAPIChange` poll an error does not count as a change and the task does not end, and a stop during a poll returns nil with no warning. NotFound for an optional group-version is "not served", not an error. `kubeovn.io/v1` served only with `configurations` (what the installer leaves without Kube-OVN): `KubeOVNIP=false`, no error. `ips` appears in that same group-version: `WaitForAPIChange` returns the change.
 
 **envtest (kube-apiserver 1.36, the exact v0.24.0 DNSEndpoint CRD, and the VM and VMI CRDs exported from a Harvester of the target version):**
-- Every shape we produce is accepted: A, AAAA, 63-character label and 253-character FQDN.
+- Every shape we produce is accepted: A, AAAA, 58-character VM name and 248-character FQDN (the CRD itself allows 253; the 5 characters below it are the TXT registry prefix).
 - Zero writes in steady state. It detects any CRD default that causes an Update loop.
 - The copied Go types round-trip against the CRD, and a field the CRD defines and our type lacks fails the test.
 - A concurrent Update gets 409 and converges.
 - Restart in the middle of loading N VMs: the records of VMs that did not change are not deleted, and every object always has label and ownerRef.
 - Two writers without leader election (two Handlers on the same apiserver): stable result, the 409s are retried and foreign objects stay intact.
-- DNSEndpoint CRD absent: `/readyz` returns 503 and `/metrics` already serves the `vmdns_*` series at 0, without `vmdns_source_enabled`, `vmdns_dnsendpoints` or `vmdns_records`. When the CRD is created it becomes ready and `vmdns_source_enabled` appears with what discovery returned.
-- vmnetcfg CRD created later: the process exits and comes back with the cache.
+- DNSEndpoint CRD absent: `/healthz` answers, `/readyz` returns 503 until the gate passes, and `/metrics` already serves the `vmdns_*` series at 0, without `vmdns_source_enabled`, `vmdns_dnsendpoints` or `vmdns_records`. When the CRD is created it becomes ready and `vmdns_source_enabled` appears with what discovery returned. A second run with the static source off reads `vmdns_source_enabled{source="static"}` 0.
+- vmnetcfg CRD created later: the process exits and comes back with the cache. Without leader election that exit is an error; with leader election it is 0 (next bullets).
+- With leader election: the process takes the Lease (holder = hostname), publishes with a zone typed in uppercase with a trailing dot (records use the normalized zone), and on an API change exits 0 with the Lease released.
+- An HTTP address in use ends the process with the error, with and without leader election.
+- A SIGTERM during the first cache sync (a user that can discover but not list) exits 0, not fatal.
+- The DNSEndpoint watch requeues the VM: a deleted `vm-<name>` is recreated, a hand edit is reverted, and a VM blocked by a squatter is published once the squatter goes, long before `ConflictRecheck`.
+- Stopping a controller stops its event broadcaster.
+- The controller child process ends with its parent test binary.
 - CRD `configurations.kubeovn.io` installed without `ips.kubeovn.io`: `Start` completes, without an IP cache, and `vmdns_source_enabled{source="kubeovn"}` reads 0. When `ips.kubeovn.io` is created, the process exits and comes back with the cache.
 - `/metrics` serves `workqueue_depth` of the lasso queues after `Start`. It fails if some dependency called `workqueue.SetProvider` earlier.
 - Real recorder: `Management.NewRecorder` emits a Warning on a VM and a `core/v1` Event appears in the VM's namespace with `involvedObject.kind=VirtualMachine`. It fails if `config.Scheme` does not register kubevirt.io/v1; `record.NewFakeRecorder` does not build the reference and does not detect it.
