@@ -683,14 +683,15 @@ ClusterRole `harvester-vm-dns-controller`. It is justified because there are VMs
 
 | apiGroups | resources | verbs |
 |---|---|---|
-| `kubevirt.io` | virtualmachines, virtualmachineinstances | get, list, watch |
-| `network.harvesterhci.io` | virtualmachinenetworkconfigs | get, list, watch |
-| `kubeovn.io` | ips | get, list, watch |
-| `externaldns.k8s.io` | dnsendpoints | get, list, watch, create, update, delete |
+| `kubevirt.io` | virtualmachines, virtualmachineinstances | list, watch |
+| `network.harvesterhci.io` | virtualmachinenetworkconfigs | list, watch |
+| `kubeovn.io` | ips | list, watch |
+| `externaldns.k8s.io` | dnsendpoints | list, watch, create, update, delete |
 | `""` | events | create, patch |
 
 - Role in `kube-system`, vm-dhcp style and not a ClusterRole with `*`: `coordination.k8s.io` leases with get, create and update [Code] harvester/charts@e082426b charts/harvester-vm-dhcp-controller/templates/rbac.yaml:110-153.
 - Nothing on Secrets, CRDs, `dnsendpoints/status` or `*/finalizers`, and no write verb on `kubevirt.io`.
+- No `get`: every read goes through the informer caches, which need only list and watch. [Lab] Every test on the v1.10.0-rc4 cluster ran with this role and logged no RBAC Forbidden.
 - Discovery needs no extra RBAC (`system:discovery`).
 - Rules on absent CRDs do no harm, and they avoid changing the chart when an add-on is enabled later.
 
@@ -781,6 +782,17 @@ There are only four user-facing values. Each documented flag has a test that pro
 **e2e (on a Harvester cluster, with the vm-dhcp add-on pattern; before leaving experimental, Deviation in §3):** enable the add-on with a zone; VM with Managed DHCP: record before boot, kept when it is stopped; VM with Kube-OVN: record; VLAN VM with guest agent: record after boot, which disappears when it is stopped without any `NoIPSource`, a reboot from inside the guest does not emit `NoIPSource` either, and on a restart count writes and seconds of NXDOMAIN; VLAN VM without agent: `NoIPSource` exactly once after the grace period and no record; opt-out and VM deletion delete the record; disable the add-on and then delete a VM and a namespace (#12425).
 
 **Scale (before leaving experimental; Deviation in §3):** 1k and 10k synthetic VMs. Measure peak RSS against N, which sets the chart memory limit (§3); convergence after the load and after a restart; `apiserver_request_total` by verb and `vmdns_writes_total`, with zero writes in steady state; `lasso_controller_total_handler_execution{handler_name="vm-dns-controller",has_error="true"}` minus `vmdns_reconcile_errors_total`, which gives the frequency of stale-cache results (§6.5) only if the run had zero 422s and zero cache errors (any 422 fails the scale test); per-minute churn of VMI status; time from the VM to the DNS answer.
+
+[Lab] First run on the v1.10.0-rc4 test cluster, one run per step, with halted opted-in VMs that carry a Multus NIC and a `static-ip` annotation (so they produce writes without a VMI):
+
+| N | Peak RSS | Converged after load | Converged after restart | Steady-state writes | Errors and 422s |
+|---|---|---|---|---|---|
+| 1,000 | 87 MiB | 62 s | 8.6 s | 0 | 0 |
+| 5,000 | 168 MiB | 204 s | 7.6 s | 0 | 0 |
+| 10,000 | 266 MiB | 255 s | 6.1 s | 0 | 0 |
+| 12,000 (2,000 of them with ~10 KB objects) | 331 MiB | 97 s | about 6 s | 0 | 0 |
+
+The client rate limit (QPS 20) bounds convergence: it matched writes divided by 20 within 2 to 12 s, at about 5 ms of CPU per VM. Memory grows about 20 KiB per small VM over a base of about 65 MiB. Still open before the chart gets a memory limit: running VMs (VMIs are larger objects and add `status.interfaces` churn), repeated runs, and whether QPS and Burst become flags.
 
 ## 13. Risks and open questions
 

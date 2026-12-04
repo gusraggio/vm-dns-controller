@@ -181,6 +181,8 @@ while [ "$(kubectl get dnsendpoints -A -l dns.harvesterhci.io/managed-by=vm-dns-
 done
 ```
 
+The leader-election Lease `kube-system/vm-dns-controller` also stays. It is harmless; delete it with `kubectl -n kube-system delete lease vm-dns-controller` if you do not reinstall.
+
 ### Orphaned records
 
 Deleting a VM with `--cascade=orphan` leaves its `DNSEndpoint` behind on purpose. The garbage collector removes the owner reference, and the controller does not touch the object. The orphan stays published by ExternalDNS. It counts as `orphaned` in `vmdns_dnsendpoints` and blocks a new VM with the same name, which gets `DNSEndpointNotOwned`. To find and delete it:
