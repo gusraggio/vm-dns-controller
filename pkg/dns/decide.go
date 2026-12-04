@@ -2,7 +2,6 @@ package dns
 
 import (
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -17,122 +16,78 @@ import (
 	dnsv1alpha1 "github.com/gusraggio/vm-dns-controller/pkg/apis/externaldns.k8s.io/v1alpha1"
 )
 
-// pass is what the steps of Decide learn about one VM, in order.
-type pass struct {
-	cfg Config
-	in  Inputs
-	own Ownership // step 1
-
-	fqdn      string       // step 3
-	v4, v6    []netip.Addr // step 5
-	unsourced []string     // step 5
-
-	claimDetail string // step 7: the other claimants, for the log
-	keeping     bool   // step 7: we already publish the name and keep it
-}
-
-// step returns done == true when its Result is final.
-type step func(p *pass) (res Result, done bool)
-
-// steps is the evaluation order of docs/design.md §6.2, from step 2 to 7. Step 1 is the Classify in Decide and
-// step 8, which nothing can cut short, is publish.
-var steps = []step{
-	stepInactive,  // 2
-	stepName,      // 3
-	stepOwnership, // 4
-	stepAddresses, // 5 and 6
-	stepConflict,  // 7
-}
-
-// Decide is the single decision point: the same input always gives the same result.
+// Decide is the single decision point: the same input always gives the same result. It follows the evaluation
+// order of docs/design.md §6.2.
 func Decide(cfg Config, in Inputs) Result {
-	p := &pass{cfg: cfg, in: in, own: Classify(in.Current, in.VM.Name, in.VM.UID)}
-	for _, s := range steps {
-		if res, done := s(p); done {
-			return res
+	vm := in.VM
+	own := Classify(in.Current, vm.Name, vm.UID)
+
+	// A VM that is deleted or did not opt in wants no record.
+	if vm.DeletionTimestamp != nil || !OptedIn(vm) {
+		// With --cascade=orphan the GC strips our ownerRef right after, as the deleter asked. Deleting first would
+		// race it and defeat the orphaning.
+		if vm.DeletionTimestamp != nil && slices.Contains(vm.Finalizers, metav1.FinalizerOrphanDependents) {
+			return Result{Detail: "VM is being deleted with orphan dependents"}
 		}
+		return release(own, "", nil, "VM is deleted or not opted in")
 	}
-	return p.publish()
-}
 
-// release is the result when nothing should be published: delete what is ours, leave anything else alone.
-func (p *pass) release(state State, w *Warning, detail string) Result {
-	action := None
-	if p.own == Ours {
-		action = Delete
-	}
-	return Result{Action: action, State: state, Warning: w, Detail: detail}
-}
-
-// stepInactive: a VM that is deleted or did not opt in wants no record.
-func stepInactive(p *pass) (Result, bool) {
-	vm := p.in.VM
-	if vm.DeletionTimestamp == nil && OptedIn(vm) {
-		return Result{}, false
-	}
-	// With --cascade=orphan the GC strips our ownerRef right after, as the deleter asked. Deleting first would
-	// race it and defeat the orphaning.
-	if vm.DeletionTimestamp != nil && slices.Contains(vm.Finalizers, metav1.FinalizerOrphanDependents) {
-		return Result{Detail: "VM is being deleted with orphan dependents"}, true
-	}
-	return p.release("", nil, "VM is deleted or not opted in"), true
-}
-
-// stepName: a VM name that is not a DNS label cannot be published, and is never sanitized.
-func stepName(p *pass) (Result, bool) {
-	fqdn, err := FQDN(p.cfg, p.in.VM)
+	// A VM name that is not a DNS label cannot be published, and is never sanitized.
+	fqdn, err := FQDN(cfg, vm)
 	if err != nil {
-		return p.release(InvalidName, &Warning{Reason: ReasonDNSNameInvalid, Message: err.Error()}, err.Error()), true
+		return release(own, InvalidName, &Warning{Reason: ReasonDNSNameInvalid, Message: err.Error()}, err.Error())
 	}
-	p.fqdn = fqdn
-	return Result{}, false
-}
 
-// stepOwnership: never touch what is not ours, and leave a stale object to the GC.
-func stepOwnership(p *pass) (Result, bool) {
-	switch p.own {
+	// Never touch what is not ours, and leave a stale object to the GC.
+	switch own {
 	case Foreign:
 		return Result{
 			State: NotOwned,
 			Warning: &Warning{
 				Reason:  ReasonDNSEndpointNotOwned,
-				Message: fmt.Sprintf("DNSEndpoint %s exists and is not managed by %s", ObjectName(p.in.VM.Name), ManagedValue),
+				Message: fmt.Sprintf("DNSEndpoint %s exists and is not managed by %s", ObjectName(vm.Name), ManagedValue),
 			},
 			Detail: "object exists and is not ours",
-		}, true
+		}
 	case Stale:
-		return Result{State: Waiting, Detail: "object belongs to an earlier VM, waiting for the GC"}, true
+		return Result{State: Waiting, Detail: "object belongs to an earlier VM, waiting for the GC"}
 	}
-	return Result{}, false
+
+	v4, v6, unsourced := Addresses(cfg, in)
+	if len(v4)+len(v6) == 0 {
+		return noAddress(cfg, in, own, unsourced)
+	}
+	if len(in.Claimants) == 0 {
+		return publish(in, own, Endpoints(fqdn, cfg.TTL, v4, v6))
+	}
+
+	// Another DNSEndpoint publishes the name too: never take it and never release it (docs/design.md §7.3).
+	detail := "also published by " + claimantList(in.Claimants)
+	if own != Ours || !slices.Contains(FQDNsOf(in.Current), fqdn) {
+		res := release(own, NameConflict, conflictWarning(fqdn, "not published"), detail)
+		res.RequeueAfter = cfg.ConflictRecheck
+		return res
+	}
+	res := publish(in, own, Endpoints(fqdn, cfg.TTL, v4, v6))
+	res.State = NameConflict
+	res.Warning = conflictWarning(fqdn, "kept")
+	res.Detail = detail
+	res.RequeueAfter = cfg.ConflictRecheck
+	return res
 }
 
-// stepAddresses: no address means no record, and the N17 rule decides what to say about it.
-func stepAddresses(p *pass) (Result, bool) {
-	p.v4, p.v6, p.unsourced = Addresses(p.cfg, p.in)
-	if len(p.v4)+len(p.v6) > 0 {
-		return Result{}, false
+// release is the result when nothing should be published: delete what is ours, leave anything else alone.
+func release(own Ownership, state State, w *Warning, detail string) Result {
+	action := None
+	if own == Ours {
+		action = Delete
 	}
-	return p.noAddress(), true
+	return Result{Action: action, State: state, Warning: w, Detail: detail}
 }
 
-// stepConflict implements C3, never take and never release (docs/design.md §7.3).
-func stepConflict(p *pass) (Result, bool) {
-	if len(p.in.Claimants) == 0 {
-		return Result{}, false
-	}
-	p.claimDetail = "also published by " + claimantList(p.in.Claimants)
-	if p.own == Ours && slices.Contains(FQDNsOf(p.in.Current), p.fqdn) {
-		p.keeping = true
-		return Result{}, false
-	}
-	res := p.release(NameConflict, conflictWarning(p.fqdn, "not published"), p.claimDetail)
-	res.RequeueAfter = p.cfg.ConflictRecheck
-	return res, true
-}
-
-// publish is step 8. The desired object always carries label and ownerRef, so Create needs no second call.
-func (p *pass) publish() Result {
-	vm := p.in.VM
+// publish writes eps. The desired object always carries label and ownerRef, so Create needs no second call.
+func publish(in Inputs, own Ownership, eps []*dnsv1alpha1.Endpoint) Result {
+	vm := in.VM
 	res := Result{
 		State: Published,
 		Desired: &dnsv1alpha1.DNSEndpoint{
@@ -148,22 +103,16 @@ func (p *pass) publish() Result {
 					Controller: ptr.To(true),
 				}},
 			},
-			Spec: dnsv1alpha1.DNSEndpointSpec{Endpoints: Endpoints(p.fqdn, p.cfg.TTL, p.v4, p.v6)},
+			Spec: dnsv1alpha1.DNSEndpointSpec{Endpoints: eps},
 		},
 	}
 	switch {
-	case p.own == Absent:
+	case own == Absent:
 		res.Action = Create
-	case !equality.Semantic.DeepEqual(res.Desired.Spec, p.in.Current.Spec):
+	case !equality.Semantic.DeepEqual(res.Desired.Spec, in.Current.Spec):
 		res.Action = Update
 	default:
 		res.Desired = nil // Desired is only for Create and Update
-	}
-	if p.keeping {
-		res.State = NameConflict
-		res.Warning = conflictWarning(p.fqdn, "kept")
-		res.Detail = p.claimDetail
-		res.RequeueAfter = p.cfg.ConflictRecheck
 	}
 	return res
 }
@@ -187,34 +136,34 @@ func claimantList(claimants []*dnsv1alpha1.DNSEndpoint) string {
 	return strings.Join(names, ", ")
 }
 
-// noAddress is the N17 table of docs/design.md §10.3: the first row that matches wins.
-func (p *pass) noAddress() Result {
-	grace := p.cfg.AgentGrace
-	vmi := p.in.VMI
+// noAddress decides what to say about a VM without addresses, by the table of docs/design.md §10.3: the first row
+// that matches wins. unsourced lists every eligible NIC that Addresses found no address for.
+func noAddress(cfg Config, in Inputs, own Ownership, unsourced []string) Result {
+	vmi := in.VMI
 	switch {
-	case len(p.unsourced) == 0: // Addresses lists every eligible NIC it found no address for
+	case len(unsourced) == 0:
 		w := &Warning{Reason: ReasonNoIPSource, Message: "no interface on a VM network"}
-		return p.release(NoIPSource, w, "no Multus interface")
+		return release(own, NoIPSource, w, "no Multus interface")
 	case vmi == nil || vmi.DeletionTimestamp != nil || vmi.Status.Phase != kubevirtv1.Running:
-		return p.release(Waiting, nil, "VMI is not running")
+		return release(own, Waiting, nil, "VMI is not running")
 	case agentConnected(vmi):
-		return p.release(Waiting, nil, "guest agent connected, no address yet")
+		return release(own, Waiting, nil, "guest agent connected, no address yet")
 	case vmi.Status.GuestOSInfo.Name != "":
 		// Only an agent fills guestOSInfo and nothing empties it, so this VMI has seen one: a reboot in the guest.
-		return p.release(Waiting, nil, "guest agent seen before, reconnecting")
+		return release(own, Waiting, nil, "guest agent seen before, reconnecting")
 	}
-	elapsed := max(p.in.Now.Sub(runningSince(vmi)), 0)
-	if elapsed < grace {
-		res := p.release(Waiting, nil, "waiting for the guest agent")
-		res.RequeueAfter = grace - elapsed
+	elapsed := max(in.Now.Sub(runningSince(vmi)), 0)
+	if elapsed < cfg.AgentGrace {
+		res := release(own, Waiting, nil, "waiting for the guest agent")
+		res.RequeueAfter = cfg.AgentGrace - elapsed
 		return res
 	}
 	w := &Warning{
 		Reason: ReasonNoIPSource,
 		Message: fmt.Sprintf("interfaces %s have no IP source: no Managed DHCP, no Kube-OVN IP, no guest agent",
-			strings.Join(p.unsourced, ", ")),
+			strings.Join(unsourced, ", ")),
 	}
-	return p.release(NoIPSource, w, "guest agent never connected")
+	return release(own, NoIPSource, w, "guest agent never connected")
 }
 
 func agentConnected(vmi *kubevirtv1.VirtualMachineInstance) bool {
