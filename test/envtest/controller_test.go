@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	dnsv1alpha1 "github.com/gusraggio/vm-dns-controller/pkg/apis/externaldns.k8s.io/v1alpha1"
+	"github.com/gusraggio/vm-dns-controller/pkg/dns"
 	"github.com/gusraggio/vm-dns-controller/test/envtest/testenv"
 )
 
@@ -130,4 +131,39 @@ func TestConcurrentUpdateGets409AndConverges(t *testing.T) {
 	assert.Equal(t, "true", got.Labels["other-writer"], "the retry kept what the other writer added")
 	assert.Zero(t, metricValue(t, ctl, `vmdns_reconcile_errors_total`), "a 409 is optimistic concurrency, not an error")
 	assert.Equal(t, 1.0, metricValue(t, ctl, `vmdns_vms{state="published"}`))
+}
+
+// The watch on DNSEndpoints requeues the VM whenever its record changes behind its back: a deleted vm-<name> comes
+// back, a hand edit is reverted, and a VM whose name another object took is published as soon as that object
+// goes, not at the next ConflictRecheck, 5 minutes later.
+func TestDNSEndpointChangesRequeueTheVM(t *testing.T) {
+	f := newFleet(t)
+	ctl := shared.StartController(t, controllerOptions(), nil)
+	eps := f.cs.ExternaldnsV1alpha1().DNSEndpoints(f.ns)
+	ctx := context.Background()
+	f.addStatic(t, "web", "10.0.0.1")
+	f.waitConverged(t)
+
+	deleted := f.endpoints(t)["vm-web"]
+	require.NoError(t, eps.Delete(ctx, "vm-web", metav1.DeleteOptions{}))
+	f.waitConverged(t)
+	assert.NotEqual(t, deleted, f.endpoints(t)["vm-web"], "vm-web was created again")
+
+	_, err := eps.Patch(ctx, "vm-web", types.JSONPatchType,
+		[]byte(`[{"op":"replace","path":"/spec/endpoints/0/targets","value":["192.0.2.9"]}]`), metav1.PatchOptions{})
+	require.NoError(t, err)
+	f.waitConverged(t)
+
+	_, err = eps.Create(ctx, &dnsv1alpha1.DNSEndpoint{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.ns, Name: "squatter", Labels: map[string]string{dns.ManagedLabel: dns.ManagedValue}},
+		Spec: dnsv1alpha1.DNSEndpointSpec{Endpoints: []*dnsv1alpha1.Endpoint{
+			{DNSName: "db." + f.ns + "." + zone, RecordType: "A", Targets: []string{"192.0.2.1"}},
+		}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	f.createVM(t, testenv.WithStaticIP(testenv.VM(f.ns, "db"), "10.0.0.2"))
+	require.Eventually(t, func() bool { return metricValue(t, ctl, `vmdns_vms{state="name_conflict"}`) == 1 }, waitFor, tick)
+	require.NoError(t, eps.Delete(ctx, "squatter", metav1.DeleteOptions{}))
+	f.want["db"] = addrs{v4: "10.0.0.2"}
+	f.waitConverged(t)
 }
