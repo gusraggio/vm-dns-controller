@@ -43,7 +43,7 @@ func run(ctx context.Context, opts config.Options, tm timing) error {
 	}
 	dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 	if err != nil {
-		return err
+		return fmt.Errorf("build the discovery client: %w", err)
 	}
 	logrus.Infof("Starting VM DNS Controller %s for zone %s", AppVersion, zone)
 
