@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 
+	"github.com/rancher/wrangler/v3/pkg/signals"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
@@ -29,7 +30,7 @@ var rootCmd = &cobra.Command{
 		}
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return run(options)
+		return run(signals.SetupSignalContext(), options, defaultTiming)
 	},
 }
 

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/rancher/wrangler/v3/pkg/leader"
-	"github.com/rancher/wrangler/v3/pkg/signals"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 	"k8s.io/client-go/discovery"
@@ -20,14 +19,14 @@ import (
 )
 
 // Not exposed as flags until the 1k/10k test measures them.
-const (
-	threadiness   = 2
-	gateMinDelay  = time.Second
-	gateMaxDelay  = time.Minute
-	apiPollPeriod = time.Minute
-)
+const threadiness = 2
 
-func run(opts config.Options) error {
+// timing holds the waits that the envtest suite shortens.
+type timing struct{ gateMin, gateMax, apiPoll time.Duration }
+
+var defaultTiming = timing{gateMin: time.Second, gateMax: time.Minute, apiPoll: time.Minute}
+
+func run(ctx context.Context, opts config.Options, tm timing) error {
 	zone, err := dns.NormalizeZone(opts.Zone)
 	if err != nil {
 		return fmt.Errorf("--zone: %w", err)
@@ -51,11 +50,11 @@ func run(opts config.Options) error {
 	mets := metrics.New(reg)
 	srv := server.New(opts.HTTPAddress, reg)
 
-	eg, ctx := errgroup.WithContext(signals.SetupSignalContext())
+	eg, ctx := errgroup.WithContext(ctx)
 	// The only server start: /healthz must answer while the discovery gate waits, or the liveness probe loops.
 	eg.Go(func() error { return srv.Run(ctx) })
 	eg.Go(func() error {
-		apis, err := config.WaitForDNSEndpoint(ctx, dc, gateMinDelay, gateMaxDelay)
+		apis, err := config.WaitForDNSEndpoint(ctx, dc, tm.gateMin, tm.gateMax)
 		if err != nil {
 			return err
 		}
@@ -68,7 +67,7 @@ func run(opts config.Options) error {
 		}
 
 		// An API that appears or goes away changes which caches must exist: end the process and let the kubelet restart it.
-		eg.Go(func() error { return config.WaitForAPIChange(ctx, dc, apis, apiPollPeriod) })
+		eg.Go(func() error { return config.WaitForAPIChange(ctx, dc, apis, tm.apiPoll) })
 
 		callback := func(ctx context.Context) {
 			if err := m.Register(ctx, controller.RegisterFuncList); err != nil {
