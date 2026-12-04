@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "zone": {
+      "description": "DNS zone of every record. Empty is accepted here so that the template can fail with a clear message.",
+      "type": "string",
+      "maxLength": 250,
+      "pattern": "^$|^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*\\.?$"
+    },
+    "recordTTL": {
+      "description": "recordTTL in seconds. The upper bound is the RFC 2181 maximum, which the DNSEndpoint CRD also enforces.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "sources": {
+      "type": "object",
+      "properties": {
+        "staticIP": { "type": "boolean" }
+      }
+    },
+    "debug": { "type": "boolean" }
+  }
+}

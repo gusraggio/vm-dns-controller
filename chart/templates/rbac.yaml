@@ -1,0 +1,61 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "harvester-vm-dns-controller.name" . }}
+rules:
+- apiGroups: [ "kubevirt.io" ]
+  resources: [ "virtualmachines", "virtualmachineinstances" ]
+  verbs: [ "list", "watch" ]
+- apiGroups: [ "network.harvesterhci.io" ]
+  resources: [ "virtualmachinenetworkconfigs" ]
+  verbs: [ "list", "watch" ]
+- apiGroups: [ "kubeovn.io" ]
+  resources: [ "ips" ]
+  verbs: [ "list", "watch" ]
+- apiGroups: [ "externaldns.k8s.io" ]
+  resources: [ "dnsendpoints" ]
+  verbs: [ "list", "watch", "create", "update", "delete" ]
+- apiGroups: [ "" ]
+  resources: [ "events" ]
+  verbs: [ "create", "patch" ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "harvester-vm-dns-controller.name" . }}
+  labels:
+  {{- include "harvester-vm-dns-controller.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "harvester-vm-dns-controller.name" . }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "harvester-vm-dns-controller.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "harvester-vm-dns-controller.name" . }}-lease-manager
+  namespace: kube-system
+rules:
+- apiGroups: [ "coordination.k8s.io" ]
+  resources: [ "leases" ]
+  verbs: [ "get", "create", "update" ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "harvester-vm-dns-controller.name" . }}-manage-leases
+  namespace: kube-system
+  labels:
+  {{- include "harvester-vm-dns-controller.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "harvester-vm-dns-controller.name" . }}-lease-manager
+subjects:
+- kind: ServiceAccount
+  name: {{ include "harvester-vm-dns-controller.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}

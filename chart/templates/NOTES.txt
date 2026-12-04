@@ -1,0 +1,3 @@
+The harvester-vm-dns-controller has been installed into "{{ .Release.Namespace }}" namespace.
+It publishes records under the zone "{{ .Values.zone }}" as ExternalDNS DNSEndpoint objects.
+ExternalDNS must be installed and configured separately, see the README.
