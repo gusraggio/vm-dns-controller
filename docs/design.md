@@ -708,7 +708,7 @@ ClusterRole `harvester-vm-dns-controller`. It is justified because there are VMs
 | `externaldns.k8s.io` | dnsendpoints | list, watch, create, update, delete |
 | `""` | events | create, patch |
 
-- Role in `kube-system`, vm-dhcp style and not a ClusterRole with `*`: `coordination.k8s.io` leases with get, create and update [Code] harvester/charts@e082426b charts/harvester-vm-dhcp-controller/templates/rbac.yaml:110-153.
+- Role in `kube-system`, vm-dhcp style and not a ClusterRole with `*` [Code] harvester/charts@e082426b charts/harvester-vm-dhcp-controller/templates/rbac.yaml:110-153: `coordination.k8s.io` leases with `create` (resourceNames cannot restrict create, because the name is not known at authorization time), and `get` and `update` only on resourceNames `[vm-dns-controller]`. Without that limit the token could overwrite the Leases of kube-scheduler, kube-controller-manager and the other leaders in kube-system. client-go leader election gets and updates the Lease by name and creates it with that name. The manual runs on the test cluster (§12) used the earlier rule (get, create and update on all leases); the narrowed rule is checked by `test/chart/check.sh`, not on a cluster.
 - Nothing on Secrets, CRDs, `dnsendpoints/status` or `*/finalizers`, and no write verb on `kubevirt.io`.
 - No `get`: every read goes through the informer caches, which need only list and watch. [Lab] Every test on the v1.10.0-rc4 cluster ran with this role and logged no RBAC Forbidden.
 - Discovery needs no extra RBAC (`system:discovery`).
@@ -718,17 +718,18 @@ ClusterRole `harvester-vm-dns-controller`. It is justified because there are VMs
 
 | Chart value | Flag / env | Default | Effect | Test that proves it |
 |---|---|---|---|---|
-| `zone` | `--zone` / `VMDNS_ZONE` | None; the chart uses `required` | Zone of every FQDN | Unit (`NormalizeZone`, `FQDN`), envtest |
-| `recordTTL` | `--record-ttl` | 300 | `recordTTL` of each endpoint | Unit (`Endpoints`) |
-| `sources.staticIP` | `--static-ip-source` | false | Enables source 4 | §6.4 table, envtest |
+| `zone` | `--zone` / `VMDNS_ZONE` | None; the chart uses `required` | Zone of every FQDN: at most 244 characters, IDNA-stable; outside that the process exits at startup | Unit (`NormalizeZone`, `FQDN`, `TestRunChecksTheFlagsFirst`), envtest (the leader test passes the zone in uppercase with a trailing dot) |
+| `recordTTL` | `--record-ttl` | 300 | `recordTTL` of each endpoint, 1 to 2147483647 (the CRD maximum); outside that range the process exits at startup | Unit (`Endpoints`, `TestRunChecksTheFlagsFirst`), chart check (integer render from a values file) |
+| `sources.staticIP` | `--static-ip-source` | false | Enables source 4 | §6.4 table, envtest (`vmdns_source_enabled{source="static"}` follows the flag) |
 | `debug` | `--debug` | false | Log level | — |
-| — | `--no-leader-election` | false | Development only | — |
-| — | `--kubeconfig`, `--http-address` | in-cluster, `:8080` | Development and ports | — |
-| `image`, `resources`, `nodeSelector`, `tolerations` | — | §3 | Standard chart values | Install in k3d |
+| `service.metricsPort` | `--http-address` | `:8080` | Address of `/healthz`, `/readyz` and `/metrics` | envtest (an address in use ends the process) |
+| — | `--no-leader-election` | false | Development only | envtest runs both modes |
+| — | `--kubeconfig` | `$KUBECONFIG` or `~/.kube/config`, else in-cluster | Development | — |
+| `image`, `resources`, `nodeSelector`, `tolerations`, `affinity` | — | §3 | Standard chart values | Chart check (`resources`: a memory limit and no CPU limit) |
 
-Internal constants, which are not flags until measured: QPS 20 and Burst 40, timeout 60 s, 2 workers, `AgentGrace` 5 min, `ConflictRecheck` 5 min, discovery poll 60 s, label keys and `ObjectPrefix`. Each one carries the comment `Not exposed as flags until the 1k/10k test measures them.`
+Internal constants, not flags. QPS 20, Burst 40, timeout 60 s and 2 workers stay constants after the [Lab] scale run (§12), for four reasons: the limit only set the bulk-load time (writes / 20 s); steady state writes nothing; a default ExternalDNS, which writes each DNSEndpoint status at its default of 5 QPS [Code] kubernetes-sigs/external-dns@c40894ac source/crd.go:176-183, pkg/apis/externaldns/types.go:356, is slower anyway; and vm-dhcp and the load balancer use the client-go defaults, while Harvester core uses `ratelimit.None` (harvester@e8653cce7 pkg/server/types.go:108,129). Reopen only on a user-reported need, with ExternalDNS also tuned. `AgentGrace` 5 min (§10.3), `ConflictRecheck` 5 min (§7.3), the discovery poll of 60 s, the label keys and `ObjectPrefix` are also constants.
 
-There are only four user-facing values. Each documented flag has a test that proves its effect. The zone is mandatory and has no default: a wrong default zone would publish into someone else's DNS.
+There are only four user-facing values. Each has a test that proves its effect, except `debug`, which only sets the log level. The zone is mandatory and has no default: a wrong default zone would publish into someone else's DNS.
 
 ### 11.3 Required ExternalDNS configuration (goes in the README; the controller does not check it)
 
