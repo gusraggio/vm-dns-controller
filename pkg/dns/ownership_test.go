@@ -75,6 +75,9 @@ func TestFQDNsOf(t *testing.T) {
 		{name: "trailing dot", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("web01.prod.zone.")), want: []string{"web01.prod.zone"}},
 		{name: "surrounding spaces", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("  web01.prod.zone \t")), want: []string{"web01.prod.zone"}},
 		{name: "spaces and a trailing dot", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep(" Web01.prod.zone. ")), want: []string{"web01.prod.zone"}},
+		// Objects created before the v0.24.0 CRD pattern can hold names the planner maps onto ours.
+		{name: "fullwidth letters", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("ｗｅｂ01.prod.zone")), want: []string{"web01.prod.zone"}},
+		{name: "sharp s, transitional", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("straße.prod.zone")), want: []string{"strasse.prod.zone"}},
 		{name: "only one trailing dot is dropped", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("web01.prod.zone..")), want: []string{"web01.prod.zone."}},
 		{
 			name: "A and AAAA with the same name",

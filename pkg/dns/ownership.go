@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/net/idna"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -46,8 +47,12 @@ func Classify(obj *dnsv1alpha1.DNSEndpoint, vmName string, liveUID types.UID) Ow
 	return Ours
 }
 
+// plannerIDNA is the profile the ExternalDNS planner maps names with before comparing them (internal/idna).
+var plannerIDNA = idna.New(idna.MapForLookup(), idna.Transitional(true), idna.StrictDomainName(false))
+
 // FQDNsOf returns the canonical, sorted, distinct dnsNames the object publishes, or nil if it does not carry
-// ManagedLabel. Canonical means what the ExternalDNS planner compares: trimmed, lowercase, one trailing dot dropped.
+// ManagedLabel. Canonical means what the ExternalDNS planner compares: trimmed, mapped to ASCII (which lowercases),
+// one trailing dot dropped. Objects created before ExternalDNS v0.24.0 were never validated and may be non-ASCII.
 func FQDNsOf(obj *dnsv1alpha1.DNSEndpoint) []string {
 	if obj == nil || !hasManagedLabel(obj) {
 		return nil
@@ -57,7 +62,9 @@ func FQDNsOf(obj *dnsv1alpha1.DNSEndpoint) []string {
 		if ep == nil {
 			continue
 		}
-		if n := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ep.DNSName)), "."); n != "" {
+		// Like the planner, keep the mapped name even when ToASCII reports an invalid label.
+		n, _ := plannerIDNA.ToASCII(strings.TrimSpace(ep.DNSName))
+		if n = strings.TrimSuffix(n, "."); n != "" {
 			names = append(names, n)
 		}
 	}
