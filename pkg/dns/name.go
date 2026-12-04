@@ -9,9 +9,12 @@ import (
 	kubevirtv1 "kubevirt.io/api/core/v1"
 )
 
-// maxFQDNLength is the longest name the DNSEndpoint CRD accepts without a trailing dot.
+// The ExternalDNS TXT registry names the ownership record of a name "<type>-<name>", "aaaa-" at most. When that
+// is not a valid DNS name the record has no owner, and ExternalDNS never updates or deletes it. So the VM name,
+// the first label, and the FQDN leave that room below the DNS limits of 63 and 253.
 const (
-	maxFQDNLength = 253
+	maxNameLength = 63 - len("aaaa-")
+	maxFQDNLength = 253 - len("aaaa-")
 	maxZoneLength = maxFQDNLength - len("a.b.")
 )
 
@@ -48,6 +51,9 @@ func FQDN(cfg Config, vm *kubevirtv1.VirtualMachine) (string, error) {
 	if errs := validation.IsDNS1123Label(vm.Name); len(errs) > 0 {
 		return "", fmt.Errorf("VM name %q is not a DNS-1123 label: %s", vm.Name, strings.Join(errs, "; "))
 	}
+	if len(vm.Name) > maxNameLength {
+		return "", fmt.Errorf("VM name %q is %d characters long, the limit is %d", vm.Name, len(vm.Name), maxNameLength)
+	}
 	fqdn := vm.Name + "." + vm.Namespace + "." + cfg.Zone
 	if len(fqdn) > maxFQDNLength {
 		return "", fmt.Errorf("FQDN %q is %d characters long, the limit is %d", fqdn, len(fqdn), maxFQDNLength)
@@ -63,7 +69,8 @@ func VMKeyForFQDN(zone, fqdn string) (namespace, name string, ok bool) {
 		return "", "", false
 	}
 	name, namespace, found = strings.Cut(rest, ".")
-	if !found || len(validation.IsDNS1123Label(name)) > 0 || len(validation.IsDNS1123Label(namespace)) > 0 {
+	if !found || len(name) > maxNameLength || len(validation.IsDNS1123Label(name)) > 0 ||
+		len(validation.IsDNS1123Label(namespace)) > 0 {
 		return "", "", false
 	}
 	return namespace, name, true

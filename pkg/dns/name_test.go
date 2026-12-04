@@ -43,11 +43,11 @@ func TestNormalizeZone(t *testing.T) {
 		{name: "numeric first character", zone: "1.example.com", want: "1.example.com"},
 		{name: "hyphen inside a label", zone: "my-vms.example.com", want: "my-vms.example.com"},
 		{name: "label of 63", zone: label(63) + ".com", want: label(63) + ".com"},
-		{name: "249 characters", zone: zoneOfLength(249), want: zoneOfLength(249)},
+		{name: "244 characters", zone: zoneOfLength(244), want: zoneOfLength(244)},
 		{name: "empty", zone: "", wantErr: "must not be empty"},
 		{name: "only a dot", zone: ".", wantErr: "must not be empty"},
 		{name: "label of 64", zone: label(64) + ".com", wantErr: "invalid label"},
-		{name: "250 characters", zone: zoneOfLength(250), wantErr: "longer than 249"},
+		{name: "245 characters", zone: zoneOfLength(245), wantErr: "longer than 244"},
 		{name: "two trailing dots", zone: "example.com..", wantErr: "invalid label"},
 		{name: "empty label", zone: "vms..example.com", wantErr: "invalid label"},
 		{name: "leading dot", zone: ".example.com", wantErr: "invalid label"},
@@ -86,10 +86,12 @@ func TestFQDN(t *testing.T) {
 		{name: "valid", vmName: "web01", ns: "prod", zone: zone, want: "web01.prod.vms.example.com"},
 		{name: "numeric first character", vmName: "1web", ns: "prod", zone: zone, want: "1web.prod.vms.example.com"},
 		{name: "hyphen inside", vmName: "web-01", ns: "prod", zone: zone, want: "web-01.prod.vms.example.com"},
-		{name: "label of 63", vmName: label(63), ns: "prod", zone: zone, want: label(63) + ".prod.vms.example.com"},
-		{name: "FQDN of 253", vmName: "a", ns: "b", zone: zoneOfLength(249), want: "a.b." + zoneOfLength(249)},
+		// The TXT registry record of a name of 59 would be "aaaa-" plus 59 characters, over the 63 of a label.
+		{name: "name of 58", vmName: label(58), ns: "prod", zone: zone, want: label(58) + ".prod.vms.example.com"},
+		{name: "name of 59", vmName: label(59), ns: "prod", zone: zone, wantErr: "limit is 58"},
+		{name: "FQDN of 248", vmName: "a", ns: "b", zone: zoneOfLength(244), want: "a.b." + zoneOfLength(244)},
 		{name: "label of 64", vmName: label(64), ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
-		{name: "FQDN of 254", vmName: "a", ns: "b", zone: zoneOfLength(250), wantErr: "limit is 253"},
+		{name: "FQDN of 249", vmName: "a", ns: "b", zone: zoneOfLength(245), wantErr: "limit is 248"},
 		{name: "name with a dot", vmName: "web.01", ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
 		{name: "underscore", vmName: "web_01", ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
 		{name: "wildcard", vmName: "*", ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
@@ -136,8 +138,10 @@ func TestVMKeyForFQDN(t *testing.T) {
 		{name: "trailing dot", zone: zone, fqdn: "web01.prod.vms.example.com."},
 		{name: "uppercase", zone: zone, fqdn: "Web01.prod.vms.example.com"},
 		{name: "uppercase zone part", zone: zone, fqdn: "web01.prod.VMS.example.com"},
-		{name: "longer than 253", zone: zoneOfLength(250), fqdn: "a.b." + zoneOfLength(250)},
-		{name: "253 characters", zone: zoneOfLength(249), fqdn: "a.b." + zoneOfLength(249), wantNamespace: "b", wantName: "a", wantOK: true},
+		{name: "longer than 248", zone: zoneOfLength(245), fqdn: "a.b." + zoneOfLength(245)},
+		{name: "248 characters", zone: zoneOfLength(244), fqdn: "a.b." + zoneOfLength(244), wantNamespace: "b", wantName: "a", wantOK: true},
+		{name: "name of 58", zone: zone, fqdn: label(58) + ".prod.vms.example.com", wantNamespace: "prod", wantName: label(58), wantOK: true},
+		{name: "name of 59", zone: zone, fqdn: label(59) + ".prod.vms.example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,12 +156,12 @@ func TestVMKeyForFQDN(t *testing.T) {
 func TestVMKeyForFQDNRoundTrip(t *testing.T) {
 	cfg := dns.Config{Zone: "vms.dc1.example.com"}
 	for _, key := range []struct{ ns, name string }{
-		{"prod", "web01"}, {"a", "1"}, {"default", "my-vm-0"}, {label(63), label(63)}, {"1", "vm"},
+		{"prod", "web01"}, {"a", "1"}, {"default", "my-vm-0"}, {label(63), label(58)}, {"prod", label(59)}, {"1", "vm"},
 	} {
 		t.Run(key.ns+"/"+key.name, func(t *testing.T) {
 			vm := &kubevirtv1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: key.ns, Name: key.name}}
 			fqdn, err := dns.FQDN(cfg, vm)
-			if err != nil { // two 63-character labels do not fit under this zone
+			if err != nil { // a name of 59, or labels of 63 and 58 under this zone, are too long
 				_, _, ok := dns.VMKeyForFQDN(cfg.Zone, key.name+"."+key.ns+"."+cfg.Zone)
 				assert.False(t, ok)
 				return

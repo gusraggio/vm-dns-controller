@@ -184,15 +184,15 @@ func TestDecide(t *testing.T) {
 		{name: "invalid name, record is ours", mods: []mut{badName, oursBad}, want: want{action: dns.Delete, state: dns.InvalidName, reason: "DNSNameInvalid"}},
 		{name: "invalid name, record is foreign", mods: []mut{badName, unlabeled}, want: want{action: dns.None, state: dns.InvalidName, reason: "DNSNameInvalid"}},
 		{
-			name: "FQDN longer than 253",
-			cfg:  withCfg(func(c *dns.Config) { c.Zone = zoneOfLength(245) }),
-			want: want{action: dns.None, state: dns.InvalidName, reason: "DNSNameInvalid", msgHas: "limit is 253"},
+			name: "FQDN longer than 248",
+			cfg:  withCfg(func(c *dns.Config) { c.Zone = zoneOfLength(238) }),
+			want: want{action: dns.None, state: dns.InvalidName, reason: "DNSNameInvalid", msgHas: "limit is 248"},
 		},
 		{
-			name: "FQDN longer than 253 after a zone change, record is ours",
-			cfg:  withCfg(func(c *dns.Config) { c.Zone = zoneOfLength(245) }),
+			name: "FQDN longer than 248 after a zone change, record is ours",
+			cfg:  withCfg(func(c *dns.Config) { c.Zone = zoneOfLength(238) }),
 			mods: []mut{ours},
-			want: want{action: dns.Delete, state: dns.InvalidName, reason: "DNSNameInvalid", msgHas: "limit is 253"},
+			want: want{action: dns.Delete, state: dns.InvalidName, reason: "DNSNameInvalid", msgHas: "limit is 248"},
 		},
 
 		// step 4: ownership of vm-<name>

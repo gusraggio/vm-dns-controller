@@ -21,7 +21,7 @@ import (
 // Every object dns.Decide produces must pass the validation of the real v0.24.0 CRD.
 func TestEveryShapeWeProduceIsAccepted(t *testing.T) {
 	cs := clients(t)
-	label63 := strings.Repeat("a", 63)
+	label63, label58 := strings.Repeat("a", 63), strings.Repeat("a", 58)
 	zone125 := strings.Repeat("z", 62) + "." + strings.Repeat("z", 62)
 
 	for _, tc := range []struct {
@@ -36,8 +36,8 @@ func TestEveryShapeWeProduceIsAccepted(t *testing.T) {
 		{name: "A", vm: "a", zone: "vms.example.com", v4: "10.0.0.1", wantTypes: []string{"A"}},
 		{name: "AAAA", vm: "a", zone: "vms.example.com", v6: "fd00::1", wantTypes: []string{"AAAA"}},
 		{name: "A and AAAA", vm: "a", zone: "vms.example.com", v4: "10.0.0.1", v6: "fd00::1", wantTypes: []string{"A", "AAAA"}},
-		{name: "63-character label", vm: label63, zone: "vms.example.com", v4: "10.0.0.1", wantTypes: []string{"A"}},
-		{name: "253-character FQDN", namespace: label63, vm: label63, zone: zone125, v4: "10.0.0.1", v6: "fd00::1", wantTypes: []string{"A", "AAAA"}, wantFQDNSize: 253},
+		{name: "58-character VM name", vm: label58, zone: "vms.example.com", v4: "10.0.0.1", wantTypes: []string{"A"}},
+		{name: "248-character FQDN", namespace: label63, vm: label58, zone: zone125, v4: "10.0.0.1", v6: "fd00::1", wantTypes: []string{"A", "AAAA"}, wantFQDNSize: 248},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ns := newNamespace(t, tc.namespace)
@@ -64,7 +64,7 @@ func TestEveryShapeWeProduceIsAccepted(t *testing.T) {
 	}
 }
 
-// The 253-character limit in pkg/dns is the CRD's own: one more character is rejected.
+// The CRD's own limit is 253 characters, above the 248 of pkg/dns: one more character is rejected.
 func TestTheCRDRejectsAnFQDNOfTwoHundredFiftyFourCharacters(t *testing.T) {
 	cs := clients(t)
 	ns := newNamespace(t, "")
