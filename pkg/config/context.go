@@ -110,8 +110,9 @@ func (m *Management) Register(ctx context.Context, funcs []RegisterFunc) error {
 	return nil
 }
 
+// NewRecorder returns a recorder whose broadcaster stops with the Management context.
 func (m *Management) NewRecorder(component, namespace, node string) record.EventRecorder {
-	broadcaster := record.NewBroadcaster()
+	broadcaster := record.NewBroadcaster(record.WithContext(m.ctx))
 	broadcaster.StartLogging(logrus.Infof)
 	broadcaster.StartRecordingToSink(&typedcorev1.EventSinkImpl{Interface: m.ClientSet.CoreV1().Events(namespace)})
 	return broadcaster.NewRecorder(Scheme, corev1.EventSource{Component: component, Host: node})

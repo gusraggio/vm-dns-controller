@@ -2,6 +2,8 @@ package envtest
 
 import (
 	"context"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,4 +62,28 @@ func TestControllerEmitsOneWarningPerTransition(t *testing.T) {
 	assert.Equal(t, dns.ReasonDNSNameInvalid, events[0].Reason)
 	assert.Equal(t, corev1.EventTypeWarning, events[0].Type)
 	assert.EqualValues(t, 1, events[0].Count, "the event was emitted again")
+}
+
+// eventWatchers counts the goroutines of client-go event broadcasters in this process.
+func eventWatchers() int {
+	buf := make([]byte, 1<<20)
+	for {
+		if n := runtime.Stack(buf, true); n < len(buf) {
+			return strings.Count(string(buf[:n]), "(*eventBroadcasterImpl).StartEventWatcher")
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// A broadcaster ends with the controller that made it. This process starts many controllers, and one that
+// outlived its controller would keep running and hold that controller's client.
+func TestStoppingTheControllerStopsItsEventBroadcaster(t *testing.T) {
+	testenv.SkipUnlessAvailable(t)
+	require.Eventually(t, func() bool { return eventWatchers() == 0 }, waitFor, tick, "earlier controllers left their broadcasters running")
+	ctl := shared.StartController(t, controllerOptions(), nil)
+	require.NotZero(t, eventWatchers())
+
+	ctl.Stop()
+
+	require.Eventually(t, func() bool { return eventWatchers() == 0 }, waitFor, tick)
 }
