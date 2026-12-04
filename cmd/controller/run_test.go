@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
 
 	"github.com/gusraggio/vm-dns-controller/pkg/config"
 	"github.com/gusraggio/vm-dns-controller/pkg/generated/clientset/versioned"
@@ -365,6 +366,46 @@ func TestKubeOVNConfigurationsWithoutIPsThenIPsCreated(t *testing.T) {
 	_, err = cs.KubeovnV1().IPs().Create(context.Background(), testenv.KubeOVNIP(ns, "ovn", "10.4.0.1", ""), metav1.CreateOptions{})
 	require.NoError(t, err)
 	requirePublished(t, cs, ns, "ovn", "10.4.0.1")
+}
+
+func leaseHolder(t *testing.T, env *testenv.Env) string {
+	t.Helper()
+	kube, err := kubernetes.NewForConfig(env.Cfg)
+	require.NoError(t, err)
+	lease, err := kube.CoordinationV1().Leases("kube-system").Get(context.Background(), "vm-dns-controller", metav1.GetOptions{})
+	require.NoError(t, err)
+	return ptr.Deref(lease.Spec.HolderIdentity, "")
+}
+
+// The composition the Deployment runs. The process takes the Lease and publishes. When a served API changes, it
+// exits through leader election, which exits 0, after it releases the Lease so that the next pod does not wait for
+// it to expire. The zone is typed as a user may type it, and the records use its normalized form.
+func TestWithLeaderElectionAnAPIChangeReleasesTheLease(t *testing.T) {
+	env := testenv.StartForTest(t)
+	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD, testenv.DNSEndpointCRD))
+	opts := childOptions(t, env)
+	opts.NoLeaderElection, opts.Zone = false, "VMS.Example.COM."
+	p := startRun(t, opts)
+	p.waitStarted(t)
+	hostname, err := os.Hostname()
+	require.NoError(t, err)
+	assert.Equal(t, hostname, leaseHolder(t, env))
+
+	ns := namespace(t, env)
+	cs, err := versioned.NewForConfig(env.Cfg)
+	require.NoError(t, err)
+	_, err = cs.KubevirtV1().VirtualMachines(ns).Create(context.Background(), testenv.WithStaticIP(testenv.VM(ns, "web"), "10.1.0.1"), metav1.CreateOptions{})
+	require.NoError(t, err)
+	requirePublished(t, cs, ns, "web", "10.1.0.1")
+	ep, err := cs.ExternaldnsV1alpha1().DNSEndpoints(ns).Get(context.Background(), "vm-web", metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, "web."+ns+".vms.example.com", ep.Spec.Endpoints[0].DNSName)
+
+	require.NoError(t, env.InstallCRDs(testenv.VMNetCfgCRD))
+	output, err := p.exits(t)
+	assert.NoError(t, err)
+	assert.Contains(t, output, "served APIs changed")
+	assert.Empty(t, leaseHolder(t, env), "the Lease was not released")
 }
 
 func requirePublished(t *testing.T, cs *versioned.Clientset, ns, vm, ip string) {
