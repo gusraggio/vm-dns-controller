@@ -118,7 +118,8 @@ func eligibleNICs(vm *kubevirtv1.VirtualMachine) []nic {
 	return nics
 }
 
-// annotatedMACs reads the nic->mac JSON that Harvester writes before the first boot. A broken value is ignored.
+// annotatedMACs reads the nic->mac JSON that Harvester copies from the VMI status once the VMI is Running, and
+// backfills into empty spec MACs. A broken value is ignored.
 func annotatedMACs(vm *kubevirtv1.VirtualMachine) map[string]string {
 	raw := vm.Annotations[MACAnnotation]
 	if raw == "" {
