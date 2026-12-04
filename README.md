@@ -111,7 +111,7 @@ kubectl -n harvester-system patch addon harvester-vm-dns-controller --type merge
   -p '{"spec":{"enabled":true,"valuesContent":"zone: vms.dc1.example.com"}}'
 ```
 
-To install the chart directly, build and push an image first. The default image `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head` is not published: the CI of this repo builds the image but does not push it. `make package` builds the image for the host architecture and prints the tag it gives it (`<branch>-head`).
+To install the chart directly, build and push an image first. The default image `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head` is not published: the CI of this repo builds the image but does not push it. `make package` builds the image for the host architecture and prints the tag it gives it (`<branch>-head`, or the git tag on a clean tagged commit).
 
 ```
 REPO=registry.example.com/me make package
@@ -127,7 +127,7 @@ The controller starts without the ExternalDNS `DNSEndpoint` CRD but reports not 
 
 | Chart value | Flag or environment variable | Default | Effect |
 |---|---|---|---|
-| `zone` | `--zone` or `VMDNS_ZONE` | None, required | Zone of every name. ASCII DNS-1123 labels with an optional trailing dot, at most 244 characters (the chart counts the dot). An `xn--` label must be valid IDNA |
+| `zone` | `--zone` or `VMDNS_ZONE` | None, required | Zone of every name. ASCII labels that are DNS-1123 labels once lowercased, with an optional trailing dot, at most 244 characters (the chart counts the dot). An `xn--` label must be valid IDNA |
 | `recordTTL` | `--record-ttl` | `300` | `recordTTL` in seconds of every endpoint, 1 to 2147483647 |
 | `sources.staticIP` | `--static-ip-source` | `false` | Also read the `static-ip.harvesterhci.io/<nic>` annotations |
 | `debug` | `--debug` | `false` | Debug log level |
@@ -241,7 +241,7 @@ Details about other objects (the namespace, name and UID of the other claimant o
 | `vmdns_records{type}` | gauge | Published `A` and `AAAA` endpoints of the managed objects |
 | `vmdns_writes_total{verb}` | counter | Successful create, update and delete calls. It stays flat in steady state |
 | `vmdns_source_enabled{source}` | gauge | 1 if the `vmnetcfg` or `kubeovn` resource is served, or the `static` source is on |
-| `vmdns_reconcile_errors_total` | counter | API errors that need attention: 422, RBAC, 5xx, 429 and timeouts. Stale-cache conflicts (409, AlreadyExists, NotFound) do not count |
+| `vmdns_reconcile_errors_total` | counter | API errors that need attention: 422, RBAC, 5xx, 429 and timeouts. Stale-cache results (AlreadyExists on Create, 409 or NotFound on Update, 409 on Delete) do not count |
 | `vmdns_last_successful_reconcile_timestamp_seconds` | gauge | Time of the last successful reconcile. 0 means never |
 
 The chart ships no `ServiceMonitor`. To scrape the controller with the Prometheus Operator, create one. This example was not tested on a Harvester cluster.
@@ -364,7 +364,7 @@ spec:
 
 ## Develop
 
-The Makefile runs everything in containers, as in vm-dhcp-controller. You need Docker with BuildKit.
+The Makefile runs the build, lint and tests in containers, as in vm-dhcp-controller. You need Docker with BuildKit.
 
 ```
 make validate      # golangci-lint, including the depguard rule that keeps pkg/dns pure
@@ -372,7 +372,7 @@ make validate-ci   # go generate and go mod tidy must leave the tracked files un
 make test          # go test ./...
 make test-envtest  # tests against a real kube-apiserver
 make build         # binaries for amd64 and arm64 into bin/
-make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head for the host architecture
+make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head (or the git tag) for the host architecture
 make ci            # validate, validate-ci, build and test
 ```
 
