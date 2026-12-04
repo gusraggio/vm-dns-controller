@@ -55,7 +55,7 @@ spec:
 
 4. ExternalDNS publishes it.
 
-The VM name must be a DNS-1123 label and the full name must not exceed 253 characters. Otherwise the controller does not publish the VM and emits a `DNSNameInvalid` warning on it. The controller only writes `DNSEndpoint` objects and Events. It never writes to KubeVirt, `VirtualMachineNetworkConfig` or Kube-OVN objects, and it adds no finalizers.
+The VM name must be a DNS-1123 label of at most 58 characters and the full name must not exceed 248 characters, because the ExternalDNS TXT registry names the ownership record `<type>-<name>` (`aaaa-` at most), and a record whose TXT name does not fit is never updated or deleted. A name that ExternalDNS would rewrite before comparing it (an `xn--` label that is not valid IDNA, such as `xn--h09b`) is also rejected. Otherwise the controller does not publish the VM and emits a `DNSNameInvalid` warning on it. The controller only writes `DNSEndpoint` objects, Events and its leader-election `Lease`. It never writes to KubeVirt, `VirtualMachineNetworkConfig` or Kube-OVN objects, and it adds no finalizers.
 
 ### Record lifecycle
 
@@ -127,7 +127,7 @@ The controller starts without the ExternalDNS `DNSEndpoint` CRD but reports not 
 
 | Chart value | Flag or environment variable | Default | Effect |
 |---|---|---|---|
-| `zone` | `--zone` or `VMDNS_ZONE` | None, required | Zone of every name. ASCII DNS-1123 labels, an optional trailing dot, at most 249 characters |
+| `zone` | `--zone` or `VMDNS_ZONE` | None, required | Zone of every name. ASCII DNS-1123 labels with an optional trailing dot, at most 244 characters (the chart counts the dot). An `xn--` label must be valid IDNA |
 | `recordTTL` | `--record-ttl` | `300` | `recordTTL` in seconds of every endpoint, 1 to 2147483647 |
 | `sources.staticIP` | `--static-ip-source` | `false` | Also read the `static-ip.harvesterhci.io/<nic>` annotations |
 | `debug` | `--debug` | `false` | Debug log level |
@@ -146,6 +146,7 @@ The controller does not check your ExternalDNS configuration. A wrong one can pu
 - Use `--source=crd` and `--label-filter=dns.harvesterhci.io/managed-by=vm-dns-controller`. Without the filter, any `DNSEndpoint` with the same name, type and TTL is silently merged with ours.
 - Run an instance dedicated to the VM zone. `--label-filter` is one flag per instance and applies to all its sources, `Service` included. One instance with `--source=service` would stop publishing the Services that do not carry our label.
 - Set `--domain-filter=<zone>` and a `--txt-owner-id` specific to this instance. Use a different owner ID per instance and per cluster, and one zone per cluster, so that two clusters do not overwrite each other.
+- Leave `--txt-prefix` and `--txt-suffix` unset. The limits of 58 characters for the VM name and 248 for the name leave room only for the default TXT record name `<type>-<name>`. ExternalDNS writes the affix around the first label, so with one the TXT name of the longest names is too long, and ExternalDNS never updates or deletes those records.
 - Set `--policy=sync`, so that records of deleted VMs are removed. `--policy` has no default, and with `upsert-only` old records remain.
 - With the rfc2136 provider (BIND, Active Directory), set `--rfc2136-axfr`. Without it ExternalDNS cannot list the zone, so it never updates or deletes records, whatever the policy.
 - For PTR records, set `--create-ptr`, add `PTR` to `--managed-record-types` next to `A` and `AAAA`, and add the reverse zone to `--domain-filter` and, for rfc2136, as another `--rfc2136-zone`.
@@ -220,7 +221,7 @@ The controller emits Warning events on the VM, only when the VM's state changes.
 
 | Reason | When |
 |---|---|
-| `DNSNameInvalid` | The VM name is not a DNS label, or the name exceeds 253 characters |
+| `DNSNameInvalid` | The VM name is not a DNS label or is longer than 58 characters, the name exceeds 248 characters, or ExternalDNS would rewrite the name (an `xn--` label that is not valid IDNA) |
 | `DNSEndpointNotOwned` | `vm-<name>` exists and the controller does not own it |
 | `DNSNameConflict` | Another `DNSEndpoint` with the managed-by label publishes the name |
 | `NoIPSource` | No NIC on a VM network, or no address source for any NIC |
