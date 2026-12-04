@@ -113,6 +113,18 @@ func captureLogs(t *testing.T) *logtest.Hook {
 	return logtest.NewGlobal()
 }
 
+// await returns what done receives, and fails the test when that takes more than 5 s.
+func await(t *testing.T, done <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("it did not return after the context ended")
+		return nil
+	}
+}
+
 func TestServed(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -201,7 +213,7 @@ func TestWaitForDNSEndpoint_EndsOnlyWithTheContext(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	cancel()
-	assert.ErrorIs(t, <-done, context.Canceled)
+	assert.ErrorIs(t, await(t, done), context.Canceled)
 }
 
 // A context that has ended is a shutdown, not a discovery failure: the gate does not pass and warns about nothing.
@@ -242,12 +254,7 @@ func TestWaitForDNSEndpoint_TheContextEndsAHungRequest(t *testing.T) {
 
 	<-arrived
 	cancel()
-	select {
-	case err := <-done:
-		assert.ErrorIs(t, err, context.Canceled)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the gate waited for the hung request")
-	}
+	assert.ErrorIs(t, await(t, done), context.Canceled)
 }
 
 func TestWaitForAPIChange(t *testing.T) {
@@ -265,7 +272,7 @@ func TestWaitForAPIChange(t *testing.T) {
 		default:
 		}
 		cancel()
-		assert.NoError(t, <-done)
+		assert.NoError(t, await(t, done))
 	})
 
 	t.Run("ips appears in a group-version that was already served", func(t *testing.T) {
