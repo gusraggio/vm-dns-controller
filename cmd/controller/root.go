@@ -17,8 +17,9 @@ var rootCmd = &cobra.Command{
 	Short: "VM DNS Controller",
 	Long: `VM DNS Controller
 
-	The VM DNS controller publishes an A and AAAA record for each opted-in
-	VirtualMachine as an ExternalDNS DNSEndpoint named <name>.<namespace>.<zone>.
+	The VM DNS controller publishes the addresses of each opted-in
+	VirtualMachine as A and AAAA records named <name>.<namespace>.<zone>,
+	in an ExternalDNS DNSEndpoint vm-<name> in the namespace of the VM.
 	`,
 	Version:       AppVersion,
 	SilenceUsage:  true,
@@ -40,7 +41,7 @@ func init() {
 	rootCmd.Flags().BoolVar(&options.StaticIPSource, "static-ip-source", false, "also take addresses from the static-ip.harvesterhci.io/<nic> annotations")
 	rootCmd.PersistentFlags().BoolVar(&options.Debug, "debug", false, "set logging level to debug")
 	rootCmd.Flags().BoolVar(&options.NoLeaderElection, "no-leader-election", false, "run with leader election disabled (development only)")
-	rootCmd.Flags().StringVar(&options.Kubeconfig, "kubeconfig", "", "path to a kubeconfig; in-cluster configuration if empty")
+	rootCmd.Flags().StringVar(&options.Kubeconfig, "kubeconfig", "", "path to a kubeconfig; if empty, $KUBECONFIG or ~/.kube/config, falling back to the in-cluster configuration")
 	rootCmd.Flags().StringVar(&options.HTTPAddress, "http-address", ":8080", "address of the /healthz, /readyz and /metrics server")
 }
 
