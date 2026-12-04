@@ -40,3 +40,11 @@ ARG MK_REPO_ID
 RUN --mount=type=cache,target=/go/pkg/mod,id=vm-dns-controller-go-mod-${MK_REPO_ID} \
     --mount=type=cache,target=/go/src/github.com/gusraggio/vm-dns-controller/.cache/go-build,id=vm-dns-controller-go-build-${MK_REPO_ID} \
     ./scripts/test
+
+# ---- test-envtest ----
+FROM base AS test-envtest
+ARG MK_REPO_ID
+RUN --mount=type=cache,target=/go/pkg/mod,id=vm-dns-controller-go-mod-${MK_REPO_ID} \
+    --mount=type=cache,target=/go/src/github.com/gusraggio/vm-dns-controller/.cache/go-build,id=vm-dns-controller-go-build-${MK_REPO_ID} \
+    --mount=type=cache,target=/go/src/github.com/gusraggio/vm-dns-controller/.cache/envtest,id=vm-dns-controller-envtest-${MK_REPO_ID} \
+    ./scripts/test-envtest

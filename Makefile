@@ -35,7 +35,7 @@ DOCKER_BUILD = docker build $(MK_DOCKER_PULL) \
 
 .DEFAULT_GOAL := ci
 
-.PHONY: build validate test package ci gen-version-env clean clean-all run-controller
+.PHONY: build validate test test-envtest package ci gen-version-env clean clean-all run-controller
 
 # ---- gen-version-env ----
 gen-version-env:
@@ -59,6 +59,11 @@ validate: gen-version-env
 test: gen-version-env
 	$(BANNER)
 	$(DOCKER_BUILD) --target test
+
+# ---- test-envtest ----
+test-envtest: gen-version-env
+	$(BANNER)
+	$(DOCKER_BUILD) --target test-envtest
 
 # ---- package ----
 package: build
