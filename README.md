@@ -1,6 +1,6 @@
 # vm-dns-controller
 
-The VM DNS controller publishes a DNS name for each opted-in virtual machine on [Harvester](https://github.com/harvester/harvester). It writes an A record (and an AAAA record when the VM has an IPv6 address) as an [ExternalDNS](https://github.com/kubernetes-sigs/external-dns) `DNSEndpoint`. ExternalDNS, which you install and configure yourself, sends the records to your DNS provider.
+The VM DNS controller publishes a DNS name for each opted-in virtual machine on [Harvester](https://github.com/harvester/harvester). It writes an A record (and an AAAA record when Kube-OVN gives the VM an IPv6 address) as an [ExternalDNS](https://github.com/kubernetes-sigs/external-dns) `DNSEndpoint`. ExternalDNS, which you install and configure yourself, sends the records to your DNS provider.
 
 The controller does not run a DNS server and never talks to one. It runs as the `harvester-vm-dns-controller` add-on, packaged as a Helm chart in `chart/`.
 
@@ -65,7 +65,7 @@ A VM has a record while it has an IP from some source.
 |---|---|---|
 | Not opted in, or opted out | Any | None. It is deleted if the controller wrote it |
 | Opted in, running | Managed DHCP network config, Kube-OVN IP, VMI IPv4 or static-ip annotation | A (and AAAA from Kube-OVN) with the union of the addresses of its NICs |
-| Opted in, stopped | Managed DHCP network config, Kube-OVN IP (with keep-vm-ip) or static-ip annotation | Kept, because the source still has the IP |
+| Opted in, stopped | Managed DHCP network config, Kube-OVN IP (with `enableKeepVMIP`) or static-ip annotation | Kept, because the source still has the IP |
 | Opted in, stopped | VMI only | None |
 | Opted in, restarting, VMI is the only source | None until the guest agent reports | Deleted and recreated. With ExternalDNS `--policy=sync` the name returns NXDOMAIN while the VM boots. This is a known gap |
 | Being deleted | Any | Deleted at once, except with `--cascade=orphan` (see [Orphaned records](#orphaned-records)) |
@@ -79,20 +79,20 @@ For each NIC, the first source in this list that gives at least one valid addres
 
 | # | Source | Notes |
 |---|---|---|
-| 1 | Managed DHCP: `VirtualMachineNetworkConfig` from the vm-dhcp add-on, state `Allocated` | IPv4 only. Available before boot and kept while the VM is stopped. A network config with a MAC address that is not lowercase with `:` separators (uppercase, hyphens or dots) is ignored |
-| 2 | Kube-OVN: `ips.kubeovn.io` | IPv4 and IPv6. Requires `keep-vm-ip: true` in kubeovn-operator, which is the default. Kept while the VM is stopped |
-| 3 | VMI `status.interfaces`, reported by the guest agent | IPv4 only. Only while the VMI is running |
+| 1 | Managed DHCP: `VirtualMachineNetworkConfig` from the vm-dhcp add-on, state `Allocated`, entry of the NIC's network and MAC | IPv4 only. Available before boot and kept while the VM is stopped. A network config with a MAC address that is not lowercase with `:` separators (uppercase, hyphens or dots) is ignored. An entry of another network than the NIC's Multus network (for example after the NIC moves to another network) is ignored |
+| 2 | Kube-OVN: `ips.kubeovn.io` | IPv4 and IPv6. Requires `spec.components.enableKeepVMIP: true` in the kubeovn-operator `Configuration` (`kube-system/kubeovn`), which is the default. Kept while the VM is stopped |
+| 3 | VMI `status.interfaces` | IPv4 only. Only while the VMI is running. The guest agent reports the address of a VLAN NIC. For a Kube-OVN NIC, KubeVirt also reports the address from the Multus network status, without an agent |
 | 4 | Annotation `static-ip.harvesterhci.io/<nic>` | One IPv4 address. Off by default, enable with `sources.staticIP`. The controller takes the declared address as is |
 
 Only global unicast addresses are published. Loopback, link-local, multicast and unspecified addresses are dropped. Private (RFC 1918) and ULA addresses are kept.
 
 ### Limits
 
-- **A NIC with no source (N17).** A NIC on a VLAN with external DHCP or a static IP set inside the guest, and no guest agent, has no source that knows its address. The controller cannot resolve it, only report it. If no NIC has an address and the VMI never saw a guest agent, the controller emits a `NoIPSource` warning on the VM after a 5-minute grace period and publishes no record. This is the main limit of the add-on. The ways to get a name for such a VM are outside the controller: install the guest agent, use Managed DHCP, use a corporate DHCP server with dynamic DNS updates, let an AD-joined guest register itself, or use the static-ip source. The static-ip source helps only if something sets the `static-ip.harvesterhci.io/<nic>` annotation on the VM; check that your VMs carry it before you enable `sources.staticIP`.
+- **A NIC with no source.** A NIC on a VLAN with external DHCP or a static IP set inside the guest, and no guest agent, has no source that knows its address. The controller cannot resolve it, only report it. If no NIC has an address and the VMI never saw a guest agent, the controller emits a `NoIPSource` warning on the VM after a 5-minute grace period and publishes no record. This is the main limit of the add-on. The ways to get a name for such a VM are outside the controller: install the guest agent, use Managed DHCP, use a corporate DHCP server with dynamic DNS updates, let an AD-joined guest register itself, or use the static-ip source. The static-ip source helps only if something sets the `static-ip.harvesterhci.io/<nic>` annotation on the VM; check that your VMs carry it before you enable `sources.staticIP`.
 - **Several NICs.** The record carries the union of the addresses of all eligible NICs in a single record set.
-- **Guest agent.** It contributes only IPv4 addresses, because SLAAC temporary addresses rotate.
+- **The VMI source is IPv4 only.** The guest agent also reports SLAAC temporary addresses, which rotate.
 - **Restarts with the VMI as the only source.** There is a gap, see [Record lifecycle](#record-lifecycle).
-- **Kube-OVN needs keep-vm-ip.** With `keep-vm-ip: false`, Kube-OVN names the IP after the virt-launcher pod, so it never matches the VM. Those NICs only get the VMI IPv4 address (with the guest agent), even though `vmdns_source_enabled{source="kubeovn"}` reads 1.
+- **Kube-OVN needs enableKeepVMIP.** With `enableKeepVMIP: false`, Kube-OVN names the IP after the virt-launcher pod, so it never matches the VM. Those NICs get only the IPv4 address from the VMI, and only while the VM runs, even though `vmdns_source_enabled{source="kubeovn"}` reads 1.
 - **Managed DHCP and the MAC format.** vm-dhcp allocates an IP for a MAC written in uppercase, with hyphens or with dots, but its server never answers that guest. The controller ignores such a network config and publishes what the guest agent reports, if any. Write MAC addresses in lowercase with `:`, or leave them empty.
 - **Overlapping VPC addresses.** Kube-OVN addresses in custom VPCs are published as they are. With overlapping CIDRs they only make sense inside their VPC.
 - **PTR records with overlapping VPC IPs.** The controller writes no PTR records. If your ExternalDNS derives them (for example with `--create-ptr`), two VMs in different VPCs with the same IP create conflicting PTR records in the same reverse zone. Do not include the reverse zones of VPC CIDRs in that ExternalDNS instance, or do not use `--create-ptr` when VPCs have overlapping CIDRs.
