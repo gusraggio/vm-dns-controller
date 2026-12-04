@@ -123,8 +123,9 @@ jobs:
         [ "$user" = 65532:65532 ] || { echo "the image runs as '$user', not 65532:65532" >&2; exit 1; }
 
   # Publishes only from pushes to main (main-head) and v* tags (the tag name), after every other job passed.
+  # The repository check keeps forks, which cannot push to ghcr.io/gusraggio, from failing here.
   publish:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'gusraggio/vm-dns-controller' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [lint, validate-ci, test, envtest, chart, image]
     runs-on: ubuntu-latest
     permissions:
