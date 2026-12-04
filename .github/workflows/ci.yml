@@ -158,7 +158,7 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
-    # package/Dockerfile sets the static labels; these change with each push.
+    # package/Dockerfile sets the static labels and takes the version as VERSION; these change with each push.
     - name: Build and push the image for amd64 and arm64
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
@@ -170,7 +170,8 @@ jobs:
         file: package/Dockerfile
         push: true
         tags: ghcr.io/gusraggio/harvester-vm-dns-controller:${{ env.IMAGE_TAG }}
+        build-args: |
+          VERSION=${{ env.IMAGE_TAG }}
         labels: |
-          org.opencontainers.image.version=${{ env.IMAGE_TAG }}
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.created=${{ github.event.head_commit.timestamp }}

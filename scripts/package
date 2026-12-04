@@ -15,6 +15,8 @@ DOCKERFILE=package/Dockerfile
 # named build context so the package Dockerfile can reach it via COPY --from=bin.
 docker buildx build --load \
   --build-context bin=./bin \
+  --build-arg VERSION=${VERSION} \
+  --label org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
   -f ${DOCKERFILE} -t ${IMAGE} .
 echo Built ${IMAGE}
 
