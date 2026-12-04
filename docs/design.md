@@ -405,16 +405,16 @@ Each resolver does `obj.(*T)` with the two-value form, so `nil` never breaks the
 ### 6.1 `Handler.OnChange(key, vm)`
 
 0. If `vm == nil`, the VM does not exist: `metrics.Forget(key)` and return nil. The GC deletes `vm-<name>` through the ownerRef (except with `--cascade=orphan`: the GC already removed the ownerRef and the object stays orphaned, §8.2). No other VM can want that FQDN, so there is no fan-out.
-1. `in, err := h.inputs(vm)`, reading caches only:
+1. `fqdn, _ := dns.FQDN(h.cfg, vm)` ("" for an invalid name), then `in, err := h.inputs(vm, fqdn)`, reading caches only:
    - `Current = epCache.Get(ns, "vm-"+name)` (NotFound leaves nil); `VMI = vmis.Get(ns, name)`;
    - `NetCfg = netcfgs.Get(ns, name)` and `OVNIPs = ovnIPs.GetByIndex(byVM, key)`, if those caches exist;
-   - `Claimants = epCache.GetByIndex(byFQDN, fqdn)` without `Current`, only if `FQDN` is valid; `Now = h.now()`.
+   - `Claimants = epCache.GetByIndex(byFQDN, fqdn)` without `Current`, only if `fqdn != ""`; `Now = h.now()`.
 
    A cache error other than NotFound is transient and is returned.
 2. `res := dns.Decide(h.cfg, in)` (§6.2).
-3. `res, err = h.apply(vm, in.Current, res)` (§6.5). Create sends label and ownerRef in the same call. Update starts from `Current.DeepCopy()` and changes only `spec`, without touching the cache pointer. Delete carries `Preconditions{UID, ResourceVersion}` from `Current`. Each successful write calls `metrics.Write(verb)`.
-4. If `err != nil` (transient): return the error. `apply` already called `metrics.Error()` if the §6.5 row counts; stale-cache results do not count. No event is emitted and the per-key state is not touched; the `AddRateLimited` retry (5 ms to 30 s) reports in due time.
-5. Report: `if metrics.Report(key, res.State, res.Warning) { recorder.Event(vm, "Warning", reason, message) }`; log `res.Detail` with the fields `vm`, `fqdn`, `state` and `action`; `metrics.Success(now)`.
+3. `res, err = h.apply(logger, in.Current, res)` (§6.5), where `logger` carries `vm`, `fqdn` and `action`. Create sends label and ownerRef in the same call. Update starts from `Current.DeepCopy()` and changes only `spec`, without touching the cache pointer. Delete carries `Preconditions{UID, ResourceVersion}` from `Current`. Each successful write calls `metrics.Write(res.Action)` and logs "wrote DNSEndpoint" at info level with `state`.
+4. If `err != nil` (transient): return the error. `apply` already called `metrics.Error()` if the §6.5 row counts; stale-cache results do not count. No event is emitted and the per-key state is not touched; the `AddRateLimited` retry reports in due time. lasso's default limiter doubles from 5 ms up to 30 s, and waits 2 min from the 31st consecutive failure of a key [Code] github.com/rancher/lasso@v0.2.5 pkg/controller/controller.go:116-118. relatedresource enqueues through lasso's `Enqueue`, which also calls `AddRateLimited` (controller.go:263-274), so related events add to that count until a successful pass calls `Forget`.
+5. Report: `if metrics.Report(key, res.State, res.Warning) { recorder.Event(vm, "Warning", reason, message) }`. Log `res.Detail` with the fields `vm`, `fqdn`, `state` and `action`: at info level when `Report` returned emit (the Warning event goes out), otherwise at debug level. A pass with no write and no detail logs "nothing to write" at debug level. Then `metrics.Success(now)`.
 6. If `res.RequeueAfter > 0`: `h.vms.EnqueueAfter(ns, name, d)`. It uses `AddAfter`, without the backoff or the error log of returning an error [Code] harvester@e8653cce7 vendor/github.com/rancher/lasso/pkg/controller/controller.go:276-285.
 7. Return nil.
 
