@@ -1,0 +1,124 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  annotations:
+    harvesterhci.io/mac-address: '{"default":"de:19:55:9d:6b:dd","ovn":"06:a0:5d:fe:88:9b"}'
+    harvesterhci.io/vmRunStrategy: RerunOnFailure
+    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"vm-ovn-disk-0","annotations":{"harvesterhci.io/imageId":"default/ubuntu-noble"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"10Gi"}},"volumeMode":"Block","storageClassName":"lh-368870af-9973-46b2-8765-4018ac626e56"}}]'
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/storage-observed-api-version: v1
+  creationTimestamp: "2026-12-04T04:16:02Z"
+  finalizers:
+    - wrangler.cattle.io/harvester-lb-vm-controller
+    - kubevirt.io/virtualMachineControllerFinalize
+    - wrangler.cattle.io/VMController.CleanupPVCAndSnapshot
+    - wrangler.cattle.io/VMController.ReconcileBackendStorageClone
+  generation: 2
+  labels:
+    dns.harvesterhci.io/register: "true"
+    harvesterhci.io/creator: harvester
+  name: vm-ovn
+  namespace: default
+  resourceVersion: "36997"
+  uid: f1197e20-cded-4256-afac-11b0a2dfbd5d
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      annotations:
+        kubevirt.io/pci-topology-version: v3
+      labels:
+        harvesterhci.io/vmName: vm-ovn
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: network.harvesterhci.io/mgmt
+                    operator: In
+                    values:
+                      - "true"
+      architecture: amd64
+      domain:
+        cpu:
+          cores: 2
+          maxSockets: 1
+          sockets: 1
+          threads: 1
+        devices:
+          disks:
+            - bootOrder: 1
+              disk:
+                bus: virtio
+              name: disk-0
+            - disk:
+                bus: virtio
+              name: cloudinitdisk
+          interfaces:
+            - macAddress: de:19:55:9d:6b:dd
+              masquerade: {}
+              model: virtio
+              name: default
+            - bridge: {}
+              macAddress: 06:a0:5d:fe:88:9b
+              model: virtio
+              name: ovn
+        firmware:
+          serial: a859db50-dbe0-4506-9083-a001724950e1
+          uuid: 3170add3-3c29-4065-88dc-9e397ba3bea3
+        machine:
+          type: q35
+        memory:
+          guest: 2Gi
+        resources:
+          limits:
+            cpu: "2"
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 1365Mi
+      evictionStrategy: LiveMigrateIfPossible
+      networks:
+        - name: default
+          pod: {}
+        - multus:
+            networkName: default/subnet-a
+          name: ovn
+      terminationGracePeriodSeconds: 120
+      volumes:
+        - name: disk-0
+          persistentVolumeClaim:
+            claimName: vm-ovn-disk-0
+        - cloudInitNoCloud:
+            networkDataSecretRef:
+              name: vm-ovn-cloudinit
+            secretRef:
+              name: vm-ovn-cloudinit
+          name: cloudinitdisk
+status:
+  conditions:
+    - lastProbeTime: "2026-12-04T04:27:29Z"
+      lastTransitionTime: "2026-12-04T04:27:29Z"
+      message: VMI does not exist
+      reason: VMINotExists
+      status: "False"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  desiredGeneration: 2
+  observedGeneration: 2
+  printableStatus: Stopped
+  runStrategy: Halted
+  volumeSnapshotStatuses:
+    - enabled: true
+      name: disk-0
+    - enabled: false
+      name: cloudinitdisk
+      reason: Snapshot is not supported for this volumeSource type [cloudinitdisk]

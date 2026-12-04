@@ -1,0 +1,181 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstance
+metadata:
+  annotations:
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/pci-topology-version: v3
+    kubevirt.io/storage-observed-api-version: v1
+    kubevirt.io/vm-generation: "1"
+  creationTimestamp: "2026-12-04T04:16:02Z"
+  finalizers:
+    - kubevirt.io/virtualMachineControllerFinalize
+    - kubevirt.io/foregroundDeleteVirtualMachine
+    - wrangler.cattle.io/VMController.BackfillObservedNetworkMacAddress
+    - wrangler.cattle.io/harvester-lb-vmi-controller
+  generation: 10
+  labels:
+    harvesterhci.io/vmName: vm-ovn
+    kubevirt.io/nodeName: node-1
+  name: vm-ovn
+  namespace: default
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: VirtualMachine
+      name: vm-ovn
+      uid: f1197e20-cded-4256-afac-11b0a2dfbd5d
+  resourceVersion: "26749"
+  uid: c6b1df19-7b2c-421f-b8f4-2640bc0a6d35
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: network.harvesterhci.io/mgmt
+                operator: In
+                values:
+                  - "true"
+  architecture: amd64
+  domain:
+    cpu:
+      cores: 2
+      maxSockets: 1
+      model: host-model
+      sockets: 1
+      threads: 1
+    devices:
+      disks:
+        - bootOrder: 1
+          disk:
+            bus: virtio
+          name: disk-0
+        - disk:
+            bus: virtio
+          name: cloudinitdisk
+      interfaces:
+        - macAddress: de:19:55:9d:6b:dd
+          masquerade: {}
+          model: virtio
+          name: default
+        - bridge: {}
+          macAddress: 06:a0:5d:fe:88:9b
+          model: virtio
+          name: ovn
+    features:
+      acpi:
+        enabled: true
+    firmware:
+      serial: a859db50-dbe0-4506-9083-a001724950e1
+      uuid: 3170add3-3c29-4065-88dc-9e397ba3bea3
+    machine:
+      type: q35
+    memory:
+      guest: 2Gi
+      maxGuest: 8Gi
+    resources:
+      limits:
+        cpu: "2"
+        memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 1365Mi
+  evictionStrategy: LiveMigrateIfPossible
+  networks:
+    - name: default
+      pod: {}
+    - multus:
+        networkName: default/subnet-a
+      name: ovn
+  terminationGracePeriodSeconds: 120
+  volumes:
+    - name: disk-0
+      persistentVolumeClaim:
+        claimName: vm-ovn-disk-0
+    - cloudInitNoCloud:
+        networkDataSecretRef:
+          name: vm-ovn-cloudinit
+        secretRef:
+          name: vm-ovn-cloudinit
+      name: cloudinitdisk
+status:
+  activePods:
+    d16148ed-f8cb-42cb-b750-902e3a7fe3ba: node-1
+  conditions:
+    - lastProbeTime: null
+      lastTransitionTime: "2026-12-04T04:16:21Z"
+      status: "True"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  currentCPUTopology:
+    cores: 2
+    sockets: 1
+    threads: 1
+  guestOSInfo: {}
+  interfaces:
+    - infoSource: domain
+      ipAddress: 10.0.0.108
+      ipAddresses:
+        - 10.0.0.108
+      linkState: up
+      mac: de:19:55:9d:6b:dd
+      name: default
+      podInterfaceName: eth0
+      queueCount: 1
+    - infoSource: domain, multus-status
+      ipAddress: 10.20.1.2
+      ipAddresses:
+        - 10.20.1.2
+      linkState: up
+      mac: 06:a0:5d:fe:88:9b
+      name: ovn
+      podInterfaceName: pode4b2eeb19f6
+      queueCount: 1
+  launcherContainerImageVersion: registry.example.com/kubevirt/virt-launcher:1.9.1-2.31
+  machine:
+    type: pc-q35-10.0
+  memory:
+    guestAtBoot: 2Gi
+    guestCurrent: 2Gi
+    guestRequested: 2Gi
+  migrationMethod: BlockMigration
+  migrationTransport: Unix
+  nodeName: node-1
+  phase: Running
+  phaseTransitionTimestamps:
+    - phase: Pending
+      phaseTransitionTimestamp: "2026-12-04T04:16:02Z"
+    - phase: Scheduling
+      phaseTransitionTimestamp: "2026-12-04T04:16:03Z"
+    - phase: Scheduled
+      phaseTransitionTimestamp: "2026-12-04T04:16:21Z"
+    - phase: Running
+      phaseTransitionTimestamp: "2026-12-04T04:16:23Z"
+  qosClass: Burstable
+  runtimeUser: 107
+  selinuxContext: system_u:object_r:container_ro_file_t:s0
+  virtualMachineRevisionName: revision-start-vm-f1197e20-cded-4256-afac-11b0a2dfbd5d-1
+  volumeStatus:
+    - name: cloudinitdisk
+      size: 1048576
+      target: vdb
+    - name: disk-0
+      persistentVolumeClaimInfo:
+        accessModes:
+          - ReadWriteMany
+        capacity:
+          storage: 10Gi
+        claimName: vm-ovn-disk-0
+        filesystemOverhead: "0"
+        requests:
+          storage: 10Gi
+        volumeMode: Block
+      target: vda

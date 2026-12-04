@@ -1,0 +1,197 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstance
+metadata:
+  annotations:
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/pci-topology-version: v3
+    kubevirt.io/storage-observed-api-version: v1
+    kubevirt.io/vm-generation: "1"
+  creationTimestamp: "2026-12-04T04:21:11Z"
+  finalizers:
+    - kubevirt.io/virtualMachineControllerFinalize
+    - kubevirt.io/foregroundDeleteVirtualMachine
+    - wrangler.cattle.io/harvester-lb-vmi-controller
+    - wrangler.cattle.io/VMController.BackfillObservedNetworkMacAddress
+  generation: 10
+  labels:
+    harvesterhci.io/vmName: vm-ovn-two-nics
+    kubevirt.io/nodeName: node-1
+  name: vm-ovn-two-nics
+  namespace: default
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: VirtualMachine
+      name: vm-ovn-two-nics
+      uid: 67df126c-e15b-4212-a357-d269309f4a70
+  resourceVersion: "31413"
+  uid: fd374135-c0ec-4370-a80c-b771a8ee0f32
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: network.harvesterhci.io/mgmt
+                operator: In
+                values:
+                  - "true"
+  architecture: amd64
+  domain:
+    cpu:
+      cores: 2
+      maxSockets: 1
+      model: host-model
+      sockets: 1
+      threads: 1
+    devices:
+      disks:
+        - bootOrder: 1
+          disk:
+            bus: virtio
+          name: disk-0
+        - disk:
+            bus: virtio
+          name: cloudinitdisk
+      interfaces:
+        - macAddress: 8e:03:e4:2e:08:19
+          masquerade: {}
+          model: virtio
+          name: default
+        - bridge: {}
+          macAddress: 16:3e:e9:72:14:49
+          model: virtio
+          name: ovn-a
+        - bridge: {}
+          macAddress: 6a:1c:e5:c2:8e:89
+          model: virtio
+          name: ovn-b
+    features:
+      acpi:
+        enabled: true
+    firmware:
+      serial: a680fd51-e4a2-475a-b8c0-7e62bb9720f0
+      uuid: e80f300a-1b0c-414f-a23d-0ee8dbdc0622
+    machine:
+      type: q35
+    memory:
+      guest: 2Gi
+      maxGuest: 8Gi
+    resources:
+      limits:
+        cpu: "2"
+        memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 1365Mi
+  evictionStrategy: LiveMigrateIfPossible
+  networks:
+    - name: default
+      pod: {}
+    - multus:
+        networkName: default/subnet-a
+      name: ovn-a
+    - multus:
+        networkName: default/subnet-b
+      name: ovn-b
+  terminationGracePeriodSeconds: 120
+  volumes:
+    - name: disk-0
+      persistentVolumeClaim:
+        claimName: vm-ovn-two-nics-disk-0
+    - cloudInitNoCloud:
+        networkDataSecretRef:
+          name: vm-ovn-two-nics-cloudinit
+        secretRef:
+          name: vm-ovn-two-nics-cloudinit
+      name: cloudinitdisk
+status:
+  activePods:
+    d6a182fe-6ac0-4780-8a88-a2b833c70fa2: node-1
+  conditions:
+    - lastProbeTime: null
+      lastTransitionTime: "2026-12-04T04:21:34Z"
+      status: "True"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  currentCPUTopology:
+    cores: 2
+    sockets: 1
+    threads: 1
+  guestOSInfo: {}
+  interfaces:
+    - infoSource: domain
+      ipAddress: 10.0.0.112
+      ipAddresses:
+        - 10.0.0.112
+      linkState: up
+      mac: 8e:03:e4:2e:08:19
+      name: default
+      podInterfaceName: eth0
+      queueCount: 1
+    - infoSource: domain, multus-status
+      ipAddress: 10.20.1.3
+      ipAddresses:
+        - 10.20.1.3
+      linkState: up
+      mac: 16:3e:e9:72:14:49
+      name: ovn-a
+      podInterfaceName: poda29d26de8ad
+      queueCount: 1
+    - infoSource: domain, multus-status
+      ipAddress: 10.20.2.2
+      ipAddresses:
+        - 10.20.2.2
+      linkState: up
+      mac: 6a:1c:e5:c2:8e:89
+      name: ovn-b
+      podInterfaceName: pod7330bb531aa
+      queueCount: 1
+  launcherContainerImageVersion: registry.example.com/kubevirt/virt-launcher:1.9.1-2.31
+  machine:
+    type: pc-q35-10.0
+  memory:
+    guestAtBoot: 2Gi
+    guestCurrent: 2Gi
+    guestRequested: 2Gi
+  migrationMethod: BlockMigration
+  migrationTransport: Unix
+  nodeName: node-1
+  phase: Running
+  phaseTransitionTimestamps:
+    - phase: Pending
+      phaseTransitionTimestamp: "2026-12-04T04:21:11Z"
+    - phase: Scheduling
+      phaseTransitionTimestamp: "2026-12-04T04:21:11Z"
+    - phase: Scheduled
+      phaseTransitionTimestamp: "2026-12-04T04:21:34Z"
+    - phase: Running
+      phaseTransitionTimestamp: "2026-12-04T04:21:37Z"
+  qosClass: Burstable
+  runtimeUser: 107
+  selinuxContext: system_u:object_r:container_ro_file_t:s0
+  virtualMachineRevisionName: revision-start-vm-67df126c-e15b-4212-a357-d269309f4a70-1
+  volumeStatus:
+    - name: cloudinitdisk
+      size: 1048576
+      target: vdb
+    - name: disk-0
+      persistentVolumeClaimInfo:
+        accessModes:
+          - ReadWriteMany
+        capacity:
+          storage: 10Gi
+        claimName: vm-ovn-two-nics-disk-0
+        filesystemOverhead: "0"
+        requests:
+          storage: 10Gi
+        volumeMode: Block
+      target: vda

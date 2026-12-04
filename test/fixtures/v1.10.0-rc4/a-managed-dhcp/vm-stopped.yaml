@@ -1,0 +1,124 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  annotations:
+    harvesterhci.io/mac-address: '{"default":"f2:3b:cf:e2:ab:ed","vlan":"86:2c:7f:38:49:fd"}'
+    harvesterhci.io/vmRunStrategy: RerunOnFailure
+    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"vm-dhcp-disk-0","annotations":{"harvesterhci.io/imageId":"default/ubuntu-noble"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"10Gi"}},"volumeMode":"Block","storageClassName":"lh-368870af-9973-46b2-8765-4018ac626e56"}}]'
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/storage-observed-api-version: v1
+  creationTimestamp: "2026-12-04T04:15:59Z"
+  finalizers:
+    - kubevirt.io/virtualMachineControllerFinalize
+    - wrangler.cattle.io/VMController.CleanupPVCAndSnapshot
+    - wrangler.cattle.io/VMController.ReconcileBackendStorageClone
+    - wrangler.cattle.io/harvester-lb-vm-controller
+  generation: 2
+  labels:
+    dns.harvesterhci.io/register: "true"
+    harvesterhci.io/creator: harvester
+  name: vm-dhcp
+  namespace: default
+  resourceVersion: "36944"
+  uid: be156d87-cc00-4f6c-885e-a902ff74f362
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      annotations:
+        kubevirt.io/pci-topology-version: v3
+      labels:
+        harvesterhci.io/vmName: vm-dhcp
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: network.harvesterhci.io/vmnet
+                    operator: In
+                    values:
+                      - "true"
+      architecture: amd64
+      domain:
+        cpu:
+          cores: 2
+          maxSockets: 1
+          sockets: 1
+          threads: 1
+        devices:
+          disks:
+            - bootOrder: 1
+              disk:
+                bus: virtio
+              name: disk-0
+            - disk:
+                bus: virtio
+              name: cloudinitdisk
+          interfaces:
+            - macAddress: f2:3b:cf:e2:ab:ed
+              masquerade: {}
+              model: virtio
+              name: default
+            - bridge: {}
+              macAddress: 86:2c:7f:38:49:fd
+              model: virtio
+              name: vlan
+        firmware:
+          serial: 85544abc-4333-4330-9f39-6283cd55e5d6
+          uuid: b6dd800b-bba1-42f8-89c6-210da2843c4b
+        machine:
+          type: q35
+        memory:
+          guest: 2Gi
+        resources:
+          limits:
+            cpu: "2"
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 1365Mi
+      evictionStrategy: LiveMigrateIfPossible
+      networks:
+        - name: default
+          pod: {}
+        - multus:
+            networkName: default/net-dhcp
+          name: vlan
+      terminationGracePeriodSeconds: 120
+      volumes:
+        - name: disk-0
+          persistentVolumeClaim:
+            claimName: vm-dhcp-disk-0
+        - cloudInitNoCloud:
+            networkDataSecretRef:
+              name: vm-dhcp-cloudinit
+            secretRef:
+              name: vm-dhcp-cloudinit
+          name: cloudinitdisk
+status:
+  conditions:
+    - lastProbeTime: "2026-12-04T04:27:27Z"
+      lastTransitionTime: "2026-12-04T04:27:27Z"
+      message: VMI does not exist
+      reason: VMINotExists
+      status: "False"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  desiredGeneration: 2
+  observedGeneration: 2
+  printableStatus: Stopped
+  runStrategy: Halted
+  volumeSnapshotStatuses:
+    - enabled: true
+      name: disk-0
+    - enabled: false
+      name: cloudinitdisk
+      reason: Snapshot is not supported for this volumeSource type [cloudinitdisk]

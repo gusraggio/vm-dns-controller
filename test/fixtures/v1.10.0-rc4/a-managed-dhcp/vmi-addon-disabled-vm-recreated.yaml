@@ -1,0 +1,178 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstance
+metadata:
+  annotations:
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/pci-topology-version: v3
+    kubevirt.io/storage-observed-api-version: v1
+    kubevirt.io/vm-generation: "1"
+  creationTimestamp: "2026-12-04T04:37:11Z"
+  finalizers:
+    - kubevirt.io/virtualMachineControllerFinalize
+    - kubevirt.io/foregroundDeleteVirtualMachine
+    - wrangler.cattle.io/VMController.BackfillObservedNetworkMacAddress
+    - wrangler.cattle.io/harvester-lb-vmi-controller
+  generation: 10
+  labels:
+    harvesterhci.io/vmName: vm-dhcp
+    kubevirt.io/nodeName: node-1
+  name: vm-dhcp
+  namespace: default
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: VirtualMachine
+      name: vm-dhcp
+      uid: 58c3bd0f-bd26-4f7d-958d-f8ffc5926b66
+  resourceVersion: "46300"
+  uid: ae9f3e42-c85c-41f5-a580-bdeb1ab9ed56
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: network.harvesterhci.io/vmnet
+                operator: In
+                values:
+                  - "true"
+  architecture: amd64
+  domain:
+    cpu:
+      cores: 2
+      maxSockets: 1
+      model: host-model
+      sockets: 1
+      threads: 1
+    devices:
+      disks:
+        - bootOrder: 1
+          disk:
+            bus: virtio
+          name: disk-0
+        - disk:
+            bus: virtio
+          name: cloudinitdisk
+      interfaces:
+        - macAddress: 36:b5:13:06:b9:a0
+          masquerade: {}
+          model: virtio
+          name: default
+        - bridge: {}
+          macAddress: f2:d0:dc:84:e3:a6
+          model: virtio
+          name: vlan
+    features:
+      acpi:
+        enabled: true
+    firmware:
+      serial: 4955c0ca-e5c8-451e-8996-aa6e7e9e5cea
+      uuid: 8bfdc052-f429-4186-b161-46c80b5a038a
+    machine:
+      type: q35
+    memory:
+      guest: 2Gi
+      maxGuest: 8Gi
+    resources:
+      limits:
+        cpu: "2"
+        memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 1365Mi
+  evictionStrategy: LiveMigrateIfPossible
+  networks:
+    - name: default
+      pod: {}
+    - multus:
+        networkName: default/net-dhcp
+      name: vlan
+  terminationGracePeriodSeconds: 120
+  volumes:
+    - name: disk-0
+      persistentVolumeClaim:
+        claimName: vm-dhcp-disk-0
+    - cloudInitNoCloud:
+        networkDataSecretRef:
+          name: vm-dhcp-cloudinit
+        secretRef:
+          name: vm-dhcp-cloudinit
+      name: cloudinitdisk
+status:
+  activePods:
+    25e42808-00ff-40b2-8331-971edaff5df2: node-1
+  conditions:
+    - lastProbeTime: null
+      lastTransitionTime: "2026-12-04T04:37:22Z"
+      status: "True"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  currentCPUTopology:
+    cores: 2
+    sockets: 1
+    threads: 1
+  guestOSInfo: {}
+  interfaces:
+    - infoSource: domain
+      ipAddress: 10.0.0.123
+      ipAddresses:
+        - 10.0.0.123
+      linkState: up
+      mac: 36:b5:13:06:b9:a0
+      name: default
+      podInterfaceName: eth0
+      queueCount: 1
+    - infoSource: domain, multus-status
+      linkState: up
+      mac: f2:d0:dc:84:e3:a6
+      name: vlan
+      podInterfaceName: podc3b258168c4
+      queueCount: 1
+  launcherContainerImageVersion: registry.example.com/kubevirt/virt-launcher:1.9.1-2.31
+  machine:
+    type: pc-q35-10.0
+  memory:
+    guestAtBoot: 2Gi
+    guestCurrent: 2Gi
+    guestRequested: 2Gi
+  migrationMethod: BlockMigration
+  migrationTransport: Unix
+  nodeName: node-1
+  phase: Running
+  phaseTransitionTimestamps:
+    - phase: Pending
+      phaseTransitionTimestamp: "2026-12-04T04:37:11Z"
+    - phase: Scheduling
+      phaseTransitionTimestamp: "2026-12-04T04:37:11Z"
+    - phase: Scheduled
+      phaseTransitionTimestamp: "2026-12-04T04:37:22Z"
+    - phase: Running
+      phaseTransitionTimestamp: "2026-12-04T04:37:25Z"
+  qosClass: Burstable
+  runtimeUser: 107
+  selinuxContext: system_u:object_r:container_ro_file_t:s0
+  virtualMachineRevisionName: revision-start-vm-58c3bd0f-bd26-4f7d-958d-f8ffc5926b66-1
+  volumeStatus:
+    - name: cloudinitdisk
+      size: 1048576
+      target: vdb
+    - name: disk-0
+      persistentVolumeClaimInfo:
+        accessModes:
+          - ReadWriteMany
+        capacity:
+          storage: 10Gi
+        claimName: vm-dhcp-disk-0
+        filesystemOverhead: "0"
+        requests:
+          storage: 10Gi
+        volumeMode: Block
+      target: vda

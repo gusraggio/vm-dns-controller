@@ -1,0 +1,131 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  annotations:
+    harvesterhci.io/mac-address: '{"default":"8e:03:e4:2e:08:19","ovn-a":"16:3e:e9:72:14:49","ovn-b":"6a:1c:e5:c2:8e:89"}'
+    harvesterhci.io/vmRunStrategy: RerunOnFailure
+    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"vm-ovn-two-nics-disk-0","annotations":{"harvesterhci.io/imageId":"default/ubuntu-noble"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"10Gi"}},"volumeMode":"Block","storageClassName":"lh-368870af-9973-46b2-8765-4018ac626e56"}}]'
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/storage-observed-api-version: v1
+  creationTimestamp: "2026-12-04T04:21:11Z"
+  finalizers:
+    - wrangler.cattle.io/harvester-lb-vm-controller
+    - kubevirt.io/virtualMachineControllerFinalize
+    - wrangler.cattle.io/VMController.CleanupPVCAndSnapshot
+    - wrangler.cattle.io/VMController.ReconcileBackendStorageClone
+  generation: 1
+  labels:
+    dns.harvesterhci.io/register: "true"
+    harvesterhci.io/creator: harvester
+  name: vm-ovn-two-nics
+  namespace: default
+  resourceVersion: "31414"
+  uid: 67df126c-e15b-4212-a357-d269309f4a70
+spec:
+  runStrategy: RerunOnFailure
+  template:
+    metadata:
+      annotations:
+        kubevirt.io/pci-topology-version: v3
+      labels:
+        harvesterhci.io/vmName: vm-ovn-two-nics
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: network.harvesterhci.io/mgmt
+                    operator: In
+                    values:
+                      - "true"
+      architecture: amd64
+      domain:
+        cpu:
+          cores: 2
+          maxSockets: 1
+          sockets: 1
+          threads: 1
+        devices:
+          disks:
+            - bootOrder: 1
+              disk:
+                bus: virtio
+              name: disk-0
+            - disk:
+                bus: virtio
+              name: cloudinitdisk
+          interfaces:
+            - macAddress: 8e:03:e4:2e:08:19
+              masquerade: {}
+              model: virtio
+              name: default
+            - bridge: {}
+              macAddress: 16:3e:e9:72:14:49
+              model: virtio
+              name: ovn-a
+            - bridge: {}
+              macAddress: 6a:1c:e5:c2:8e:89
+              model: virtio
+              name: ovn-b
+        firmware:
+          serial: a680fd51-e4a2-475a-b8c0-7e62bb9720f0
+          uuid: e80f300a-1b0c-414f-a23d-0ee8dbdc0622
+        machine:
+          type: q35
+        memory:
+          guest: 2Gi
+        resources:
+          limits:
+            cpu: "2"
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 1365Mi
+      evictionStrategy: LiveMigrateIfPossible
+      networks:
+        - name: default
+          pod: {}
+        - multus:
+            networkName: default/subnet-a
+          name: ovn-a
+        - multus:
+            networkName: default/subnet-b
+          name: ovn-b
+      terminationGracePeriodSeconds: 120
+      volumes:
+        - name: disk-0
+          persistentVolumeClaim:
+            claimName: vm-ovn-two-nics-disk-0
+        - cloudInitNoCloud:
+            networkDataSecretRef:
+              name: vm-ovn-two-nics-cloudinit
+            secretRef:
+              name: vm-ovn-two-nics-cloudinit
+          name: cloudinitdisk
+status:
+  conditions:
+    - lastProbeTime: null
+      lastTransitionTime: "2026-12-04T04:21:34Z"
+      status: "True"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  created: true
+  desiredGeneration: 1
+  observedGeneration: 1
+  printableStatus: Running
+  ready: true
+  runStrategy: RerunOnFailure
+  volumeSnapshotStatuses:
+    - enabled: true
+      name: disk-0
+    - enabled: false
+      name: cloudinitdisk
+      reason: Snapshot is not supported for this volumeSource type [cloudinitdisk]

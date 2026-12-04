@@ -1,0 +1,124 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  annotations:
+    harvesterhci.io/mac-address: '{"default":"36:b5:13:06:b9:a0","vlan":"f2:d0:dc:84:e3:a6"}'
+    harvesterhci.io/vmRunStrategy: RerunOnFailure
+    harvesterhci.io/volumeClaimTemplates: '[{"metadata":{"name":"vm-dhcp-disk-0","annotations":{"harvesterhci.io/imageId":"default/ubuntu-noble"}},"spec":{"accessModes":["ReadWriteMany"],"resources":{"requests":{"storage":"10Gi"}},"volumeMode":"Block","storageClassName":"lh-368870af-9973-46b2-8765-4018ac626e56"}}]'
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/storage-observed-api-version: v1
+  creationTimestamp: "2026-12-04T04:37:11Z"
+  finalizers:
+    - wrangler.cattle.io/harvester-lb-vm-controller
+    - kubevirt.io/virtualMachineControllerFinalize
+    - wrangler.cattle.io/VMController.CleanupPVCAndSnapshot
+    - wrangler.cattle.io/VMController.ReconcileBackendStorageClone
+  generation: 1
+  labels:
+    dns.harvesterhci.io/register: "true"
+    harvesterhci.io/creator: harvester
+  name: vm-dhcp
+  namespace: default
+  resourceVersion: "46299"
+  uid: 58c3bd0f-bd26-4f7d-958d-f8ffc5926b66
+spec:
+  runStrategy: RerunOnFailure
+  template:
+    metadata:
+      annotations:
+        kubevirt.io/pci-topology-version: v3
+      labels:
+        harvesterhci.io/vmName: vm-dhcp
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: network.harvesterhci.io/vmnet
+                    operator: In
+                    values:
+                      - "true"
+      architecture: amd64
+      domain:
+        cpu:
+          cores: 2
+          maxSockets: 1
+          sockets: 1
+          threads: 1
+        devices:
+          disks:
+            - bootOrder: 1
+              disk:
+                bus: virtio
+              name: disk-0
+            - disk:
+                bus: virtio
+              name: cloudinitdisk
+          interfaces:
+            - macAddress: 36:b5:13:06:b9:a0
+              masquerade: {}
+              model: virtio
+              name: default
+            - bridge: {}
+              macAddress: f2:d0:dc:84:e3:a6
+              model: virtio
+              name: vlan
+        firmware:
+          serial: 4955c0ca-e5c8-451e-8996-aa6e7e9e5cea
+          uuid: 8bfdc052-f429-4186-b161-46c80b5a038a
+        machine:
+          type: q35
+        memory:
+          guest: 2Gi
+        resources:
+          limits:
+            cpu: "2"
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 1365Mi
+      evictionStrategy: LiveMigrateIfPossible
+      networks:
+        - name: default
+          pod: {}
+        - multus:
+            networkName: default/net-dhcp
+          name: vlan
+      terminationGracePeriodSeconds: 120
+      volumes:
+        - name: disk-0
+          persistentVolumeClaim:
+            claimName: vm-dhcp-disk-0
+        - cloudInitNoCloud:
+            networkDataSecretRef:
+              name: vm-dhcp-cloudinit
+            secretRef:
+              name: vm-dhcp-cloudinit
+          name: cloudinitdisk
+status:
+  conditions:
+    - lastProbeTime: null
+      lastTransitionTime: "2026-12-04T04:37:22Z"
+      status: "True"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+  created: true
+  desiredGeneration: 1
+  observedGeneration: 1
+  printableStatus: Running
+  ready: true
+  runStrategy: RerunOnFailure
+  volumeSnapshotStatuses:
+    - enabled: true
+      name: disk-0
+    - enabled: false
+      name: cloudinitdisk
+      reason: Snapshot is not supported for this volumeSource type [cloudinitdisk]

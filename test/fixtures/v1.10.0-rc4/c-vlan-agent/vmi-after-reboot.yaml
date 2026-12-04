@@ -1,0 +1,196 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstance
+metadata:
+  annotations:
+    kubevirt.io/latest-observed-api-version: v1
+    kubevirt.io/pci-topology-version: v3
+    kubevirt.io/storage-observed-api-version: v1
+    kubevirt.io/vm-generation: "13"
+  creationTimestamp: "2026-12-04T04:29:08Z"
+  finalizers:
+    - kubevirt.io/virtualMachineControllerFinalize
+    - kubevirt.io/foregroundDeleteVirtualMachine
+    - wrangler.cattle.io/harvester-lb-vmi-controller
+    - wrangler.cattle.io/VMController.BackfillObservedNetworkMacAddress
+  generation: 13
+  labels:
+    harvesterhci.io/vmName: vm-vlan-agent
+    kubevirt.io/nodeName: node-1
+  name: vm-vlan-agent
+  namespace: default
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: VirtualMachine
+      name: vm-vlan-agent
+      uid: 0fdaf52c-c601-4adb-b5ec-c32c29f50e7b
+  resourceVersion: "40494"
+  uid: 914d35af-eda0-4d82-9790-66bc312473c3
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: network.harvesterhci.io/vmnet
+                operator: In
+                values:
+                  - "true"
+  architecture: amd64
+  domain:
+    cpu:
+      cores: 2
+      maxSockets: 1
+      model: host-model
+      sockets: 1
+      threads: 1
+    devices:
+      disks:
+        - bootOrder: 1
+          disk:
+            bus: virtio
+          name: disk-0
+        - disk:
+            bus: virtio
+          name: cloudinitdisk
+      interfaces:
+        - macAddress: fe:57:a2:92:23:ee
+          masquerade: {}
+          model: virtio
+          name: default
+        - bridge: {}
+          macAddress: 96:d3:3c:87:15:9e
+          model: virtio
+          name: vlan
+    features:
+      acpi:
+        enabled: true
+    firmware:
+      serial: df4041c6-30a5-4a2e-8e91-85966a55fbe2
+      uuid: 35f8c0b5-c493-49ef-9619-c345df3a6492
+    machine:
+      type: q35
+    memory:
+      guest: 2Gi
+      maxGuest: 8Gi
+    resources:
+      limits:
+        cpu: "2"
+        memory: 2Gi
+      requests:
+        cpu: 200m
+        memory: 1365Mi
+  evictionStrategy: LiveMigrateIfPossible
+  networks:
+    - name: default
+      pod: {}
+    - multus:
+        networkName: default/net-vlan
+      name: vlan
+  terminationGracePeriodSeconds: 120
+  volumes:
+    - name: disk-0
+      persistentVolumeClaim:
+        claimName: vm-vlan-agent-disk-0
+    - cloudInitNoCloud:
+        networkDataSecretRef:
+          name: vm-vlan-agent-cloudinit
+        secretRef:
+          name: vm-vlan-agent-cloudinit
+      name: cloudinitdisk
+status:
+  activePods:
+    d38972d7-d138-4701-9814-199bdcdd9f15: node-1
+  conditions:
+    - lastProbeTime: null
+      lastTransitionTime: "2026-12-04T04:29:18Z"
+      status: "True"
+      type: Ready
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: LiveMigratable
+    - lastProbeTime: null
+      lastTransitionTime: null
+      status: "True"
+      type: StorageLiveMigratable
+    - lastProbeTime: "2026-12-04T04:30:57Z"
+      lastTransitionTime: null
+      status: "True"
+      type: AgentConnected
+  currentCPUTopology:
+    cores: 2
+    sockets: 1
+    threads: 1
+  guestOSInfo:
+    id: ubuntu
+    kernelRelease: 6.8.0-147-generic
+    kernelVersion: '#147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026'
+    machine: x86_64
+    name: Ubuntu
+    prettyName: Ubuntu 24.04.5 LTS
+    version: 24.04.5 LTS (Noble Numbat)
+    versionId: "24.04"
+  interfaces:
+    - infoSource: domain, guest-agent
+      interfaceName: enp1s0
+      ipAddress: 10.0.0.120
+      ipAddresses:
+        - 10.0.0.120
+      linkState: up
+      mac: fe:57:a2:92:23:ee
+      name: default
+      podInterfaceName: eth0
+      queueCount: 1
+    - infoSource: domain, guest-agent, multus-status
+      interfaceName: enp2s0
+      ipAddress: 192.0.2.10
+      ipAddresses:
+        - 192.0.2.10
+        - fe80::94d3:3cff:fe87:159e
+      linkState: up
+      mac: 96:d3:3c:87:15:9e
+      name: vlan
+      podInterfaceName: podc3b258168c4
+      queueCount: 1
+  launcherContainerImageVersion: registry.example.com/kubevirt/virt-launcher:1.9.1-2.31
+  machine:
+    type: pc-q35-10.0
+  memory:
+    guestAtBoot: 2Gi
+    guestCurrent: 2Gi
+    guestRequested: 2Gi
+  migrationMethod: BlockMigration
+  migrationTransport: Unix
+  nodeName: node-1
+  phase: Running
+  phaseTransitionTimestamps:
+    - phase: Pending
+      phaseTransitionTimestamp: "2026-12-04T04:29:08Z"
+    - phase: Scheduling
+      phaseTransitionTimestamp: "2026-12-04T04:29:08Z"
+    - phase: Scheduled
+      phaseTransitionTimestamp: "2026-12-04T04:29:18Z"
+    - phase: Running
+      phaseTransitionTimestamp: "2026-12-04T04:29:21Z"
+  qosClass: Burstable
+  runtimeUser: 107
+  selinuxContext: system_u:object_r:container_ro_file_t:s0
+  virtualMachineRevisionName: revision-start-vm-0fdaf52c-c601-4adb-b5ec-c32c29f50e7b-13
+  volumeStatus:
+    - name: cloudinitdisk
+      size: 1048576
+      target: vdb
+    - name: disk-0
+      persistentVolumeClaimInfo:
+        accessModes:
+          - ReadWriteMany
+        capacity:
+          storage: 10Gi
+        claimName: vm-vlan-agent-disk-0
+        filesystemOverhead: "0"
+        requests:
+          storage: 10Gi
+        volumeMode: Block
+      target: vda

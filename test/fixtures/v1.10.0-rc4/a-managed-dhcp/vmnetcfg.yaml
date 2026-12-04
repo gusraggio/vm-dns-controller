@@ -1,0 +1,39 @@
+apiVersion: network.harvesterhci.io/v1alpha1
+kind: VirtualMachineNetworkConfig
+metadata:
+  creationTimestamp: "2026-12-04T04:15:59Z"
+  finalizers:
+    - wrangler.cattle.io/vm-dhcp-vmnetcfg-controller
+  generation: 1
+  labels:
+    harvesterhci.io/vmName: vm-dhcp
+  name: vm-dhcp
+  namespace: default
+  ownerReferences:
+    - apiVersion: kubevirt.io/v1
+      kind: VirtualMachine
+      name: vm-dhcp
+      uid: be156d87-cc00-4f6c-885e-a902ff74f362
+  resourceVersion: "25885"
+  uid: 51b15ebe-b4d2-4862-82a5-5b104d491ad7
+spec:
+  networkConfigs:
+    - macAddress: 86:2c:7f:38:49:fd
+      networkName: default/net-dhcp
+  vmName: vm-dhcp
+status:
+  conditions:
+    - lastUpdateTime: "2026-12-04T04:15:59Z"
+      status: "True"
+      type: Allocated
+    - lastUpdateTime: "2026-12-04T04:15:59Z"
+      status: "True"
+      type: InSynced
+    - lastUpdateTime: "2026-12-04T04:16:00Z"
+      status: "False"
+      type: Disabled
+  networkConfigs:
+    - allocatedIPAddress: 172.16.1.19
+      macAddress: 86:2c:7f:38:49:fd
+      networkName: default/net-dhcp
+      state: Allocated

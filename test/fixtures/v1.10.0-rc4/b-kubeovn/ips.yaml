@@ -1,0 +1,29 @@
+apiVersion: kubeovn.io/v1
+kind: IP
+metadata:
+  creationTimestamp: "2026-12-04T04:16:03Z"
+  finalizers:
+    - kubeovn.io/kube-ovn-controller
+  generation: 2
+  labels:
+    subnet-a: ""
+    ovn.kubernetes.io/ip_reserved: "false"
+    ovn.kubernetes.io/node-name: node-1
+    ovn.kubernetes.io/subnet: subnet-a
+  name: vm-ovn.default.subnet-a.default.ovn
+  resourceVersion: "26458"
+  uid: 4db50f15-c4d7-4616-8a75-152dab2ecc58
+spec:
+  attachIps: []
+  attachMacs: []
+  attachSubnets: []
+  containerID: ""
+  ipAddress: 10.20.1.2
+  macAddress: 06:a0:5d:fe:88:9b
+  namespace: default
+  nodeName: node-1
+  podName: vm-ovn
+  podType: VirtualMachine
+  subnet: subnet-a
+  v4IpAddress: 10.20.1.2
+  v6IpAddress: ""
