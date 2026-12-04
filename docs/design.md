@@ -90,12 +90,14 @@ pkg/dns/{decide.go,name.go,address.go,endpoint.go,ownership.go,*_test.go}  pure 
 pkg/metrics/{metrics.go,collector.go}      per-key state, event gate, vmdns_* collectors
 pkg/server/http.go                         /healthz, /readyz, /metrics
 chart/                                     development copy of the Helm chart
-test/envtest/, test/k3d/
+test/envtest/                              envtest suite against a real kube-apiserver
+test/chart/check.sh, test/promtool/        chart check and alert rule tests, without a cluster
+test/fixtures/v1.10.0-rc4/                 VM, VMI, vmnetcfg and IP objects exported from Harvester
 ```
 
 - **No Harvester module imports.** Neither `github.com/harvester/harvester` nor `vm-dhcp-controller`: the two keys used are local constants (`harvesterhci.io/mac-address` and the `static-ip.harvesterhci.io` prefix) [Code] harvester@e8653cce7 pkg/util/constants.go:49,281. Importing vm-dhcp pulls the harvester graph, whose `replace` directives do not apply to dependents; importing kube-ovn pulls a large module (core pins v1.14.10, go.mod:84). The mirrors are safe because they are never written: the PUT with a partial type in https://github.com/harvester/harvester/issues/12495 affects only writes.
 - **DNSEndpoint types copied, not imported.** Importing external-dns raises client-go to v0.37 through MVS.
-- **Harvester master/v1.10 versions:** wrangler v3.3.5, lasso v0.2.5, client-go v0.34.x and kubevirt.io/api v1.9.0 [Code] harvester@e8653cce7 go.mod:19,100,109,146.
+- **Harvester master/v1.10 versions:** wrangler v3.3.5, lasso v0.2.5, client-go v0.34.2 and kubevirt.io/api v1.9.0 [Code] harvester@e8653cce7 go.mod:32,100,109,146. Harvester replaces every k8s.io staging module with v0.34.2 (go.mod:27-57). This repo does the same for the staging modules in its graph: api, apiextensions-apiserver, apimachinery, apiserver, client-go, code-generator, component-base, kms and kube-aggregator.
 - **Pure core boundary.** golangci-lint carries a `depguard` rule: `pkg/dns` cannot import `k8s.io/client-go`, `github.com/rancher/*` or `github.com/sirupsen/logrus`. So the boundary is checked at build time.
 
 **Add-on directory.** It follows the format of [Code] harvester@e8653cce7 addons/README.md:12-38.
@@ -111,7 +113,7 @@ test/envtest/, test/k3d/
 - Probes: liveness `/healthz` (the process is alive); readiness `/readyz` (the DNSEndpoint API is served; it never depends on the Lease).
 - Resources: requests `10m`/`64Mi` (the LB's values); **no memory limit** until the 1k/10k test (§12). **Deviation** from the practice of setting limits from a measurement and shipping measured resources: no measurement exists yet for a controller that caches VMs, VMIs (large objects), vmnetcfg and IPs, so any limit chosen now would be a guess. Harvester precedent: the vm-dhcp chart ships `resources: {}` [Code] harvester/charts@14d4d29 charts/harvester-vm-dhcp-controller/values.yaml:67. The limit comes from the test, before moving to preview.
 
-**Repo.** LICENSE and NOTICE (external-dns v0.24.0 types); Dockerfile on BCI; dapper `scripts/` and Makefile like vm-dhcp; CI with lint (depguard), `go test ./...`, envtest, k3d and amd64/arm64 images `ghcr.io/gusraggio/harvester-vm-dns-controller`.
+**Repo.** LICENSE and NOTICE (external-dns v0.24.0 types); a BuildKit multi-stage `Dockerfile`, `scripts/` and a Makefile like vm-dhcp; the runtime image `package/Dockerfile` on BCI, with `USER 65532:65532`. CI (`.github/workflows/ci.yml`) runs golangci-lint (depguard, and gci for the import groups), the grep of §12, `validate-ci` (`go generate` and `go mod tidy` in the builder image must leave the tracked files unchanged), `go test ./...`, envtest, the chart check and the alert rule tests. It also builds the amd64/arm64 image `ghcr.io/gusraggio/harvester-vm-dns-controller` without pushing it, and fails unless the image user is 65532:65532. There is no cluster test job (§12), and nothing in this repo publishes the image or the chart. Three choices follow Harvester on purpose: the `Copyright YEAR SUSE, LLC.` boilerplate of the generated files (as in vm-dhcp), the chart `version: 0.0.0-dev` with `appVersion: v0.1.0` (as harvester/charts@14d4d29 charts/harvester-vm-dhcp-controller/Chart.yaml), and the default image tag `main-head` (as `rancher/harvester-vm-dhcp-controller:main-head`).
 
 **Leaving experimental.** It requires end-to-end tests on a Harvester cluster and the scale test (§12). **Deviation:** the common practice puts both under testing and packaging without distinguishing the stage; here they are not requirements of the experimental MVP. Reason: the add-ons HEP defines `experimental` as "roughly implemented end-to-end, without sufficient test-case coverage", and `preview` as "partial test coverage" [Code] harvester@e8653cce7 enhancements/20260818-addon-repository-consolidation.md:121-125. The safety part that the e2e covers (disable, then delete VM and namespace) already runs in k3d within the MVP (§12). Both are requirements to move to preview.
 
