@@ -68,7 +68,7 @@ check "create on Leases, and get and update only on the vm-dns-controller Lease"
         {resources: ["leases"], resourceNames: ["vm-dns-controller"], verbs: ["get", "update"]}]'
 
 # A values file, as the add-on valuesContent is, parses numbers as float64: a large TTL must not render as 2.147483647e+09.
-printf 'zone: %s\nrecordTTL: 2147483647\n' "$ZONE" | helm template x "$CHART" -f - | grep -q -- '--record-ttl=2147483647$' \
+printf 'zone: %s\nrecordTTL: 2147483647\n' "$ZONE" | helm template x "$CHART" -f - | grep -- '--record-ttl=2147483647$' > /dev/null \
   || { echo "FAIL: recordTTL 2147483647 from a values file does not render as an integer" >&2; exit 1; }
 echo "ok: recordTTL from a values file renders as an integer"
 
