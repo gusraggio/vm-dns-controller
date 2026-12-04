@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -506,6 +508,74 @@ func TestOnChange_EventsOnTransitionsOnly(t *testing.T) {
 	assert.Len(t, x.events(), 1, "the problem came back: warn again")
 }
 
+// captureLogs records what the test logs from here on, debug included.
+func captureLogs(t *testing.T) *logtest.Hook {
+	t.Helper()
+	level := logrus.GetLevel()
+	logrus.SetLevel(logrus.DebugLevel)
+	t.Cleanup(func() { logrus.SetLevel(level) })
+	return logtest.NewGlobal()
+}
+
+// above returns the entries logged at info level or higher, and resets the hook.
+func above(logs *logtest.Hook) []logrus.Entry {
+	var out []logrus.Entry
+	for _, e := range logs.AllEntries() {
+		if e.Level <= logrus.InfoLevel {
+			out = append(out, *e)
+		}
+	}
+	logs.Reset()
+	return out
+}
+
+// At info level there is one line per write, and the details of a warning when its event goes out. A pass that
+// writes nothing and warns nothing new stays at debug level.
+func TestOnChange_Logs(t *testing.T) {
+	t.Run("a write, then a pass with nothing to write", func(t *testing.T) {
+		x := newHarness(t, testVMI("10.0.2.1"))
+		logs := captureLogs(t)
+
+		require.NoError(t, x.reconcile(testVM()))
+		info := above(logs)
+		require.Len(t, info, 1)
+		assert.Equal(t, "wrote DNSEndpoint", info[0].Message)
+		assert.Equal(t, logrus.Fields{"vm": testKey, "fqdn": testFQDN, "state": dns.Published, "action": "create"}, info[0].Data)
+
+		require.NoError(t, x.reconcile(testVM()))
+		debug := logs.AllEntries()
+		assert.Empty(t, above(logs))
+		require.Len(t, debug, 1)
+		assert.Equal(t, logrus.Fields{"vm": testKey, "fqdn": testFQDN, "state": dns.Published, "action": "none"}, debug[0].Data)
+	})
+	t.Run("the other claimants of the name go to info with the event", func(t *testing.T) {
+		x := newHarness(t, testVMI("10.0.2.1"), copyOf())
+		logs := captureLogs(t)
+
+		require.NoError(t, x.reconcile(testVM()))
+		require.Len(t, x.events(), 1)
+		info := above(logs)
+		require.Len(t, info, 1)
+		assert.Contains(t, info[0].Message, "other/copy (uid uid-copy)")
+		assert.Equal(t, dns.NameConflict, info[0].Data["state"])
+
+		require.NoError(t, x.reconcile(testVM()))
+		require.Empty(t, x.events())
+		assert.Empty(t, above(logs), "a stable conflict is not repeated at info level")
+	})
+	t.Run("a namespace being deleted is not news", func(t *testing.T) {
+		x := newHarness(t, testVMI("10.0.2.1"))
+		x.failOn("create", terminating())
+		logs := captureLogs(t)
+
+		require.NoError(t, x.reconcile(testVM()))
+
+		require.NotEmpty(t, logs.AllEntries())
+		assert.Equal(t, dns.Waiting, logs.AllEntries()[0].Data["state"])
+		assert.Empty(t, above(logs))
+	})
+}
+
 func TestOnChange_InvalidNameWarns(t *testing.T) {
 	x := newHarness(t)
 	vm := testVM()
@@ -578,7 +648,7 @@ func TestOnChange_RequeueDelays(t *testing.T) {
 func TestOnChange_ClaimantsExcludeTheCurrentObject(t *testing.T) {
 	x := newHarness(t, testVMI("10.0.2.1"), ours("10.0.2.1"))
 
-	in, err := x.h.inputs(testVM())
+	in, err := x.h.inputs(testVM(), testFQDN)
 
 	require.NoError(t, err)
 	assert.NotNil(t, in.Current)
@@ -597,7 +667,7 @@ func TestInputs_ReadFromTheCaches(t *testing.T) {
 	netcfg := &networkv1alpha1.VirtualMachineNetworkConfig{ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNS}}
 	x := newHarness(t, testVMI("10.0.2.1"), ip, otherVM, netcfg, copyOf())
 
-	in, err := x.h.inputs(testVM())
+	in, err := x.h.inputs(testVM(), testFQDN)
 
 	require.NoError(t, err)
 	assert.Equal(t, testNow, in.Now)
@@ -614,7 +684,7 @@ func TestInputs_AbsentOptionalCachesStayNil(t *testing.T) {
 	x := newHarness(t)
 	x.h.netcfgs, x.h.ovnIPs = nil, nil
 
-	in, err := x.h.inputs(testVM())
+	in, err := x.h.inputs(testVM(), testFQDN)
 
 	require.NoError(t, err)
 	assert.Nil(t, in.NetCfg)

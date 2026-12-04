@@ -95,22 +95,32 @@ func (h *Handler) OnChange(key string, vm *kubevirtv1.VirtualMachine) (*kubevirt
 		h.metrics.Forget(key)
 		return nil, nil
 	}
-	in, err := h.inputs(vm)
+	// An invalid name has no FQDN, and Decide reports why.
+	fqdn, _ := dns.FQDN(h.cfg, vm)
+	in, err := h.inputs(vm, fqdn)
 	if err != nil {
 		return nil, err
 	}
 	res := dns.Decide(h.cfg, in)
-	res, err = h.apply(vm, in.Current, res)
+	logger := logrus.WithFields(logrus.Fields{"vm": key, "fqdn": fqdn, "action": metrics.Verb(res.Action)})
+	res, err = h.apply(logger, in.Current, res)
 	if err != nil {
 		return nil, err
 	}
 
-	fqdn, _ := dns.FQDN(h.cfg, vm)
-	logger := logrus.WithFields(logrus.Fields{"vm": key, "fqdn": fqdn, "state": res.State, "action": metrics.Verb(res.Action)})
-	if res.Detail != "" {
+	emit := h.metrics.Report(key, res.State, res.Warning)
+	logger = logger.WithField("state", res.State)
+	switch {
+	case emit && res.Detail != "":
+		// The event must not name objects of other namespaces. The log, which only admins read, does, and at info
+		// level only with the event, so a stable problem does not repeat on every pass.
+		logger.Info(res.Detail)
+	case res.Detail != "":
 		logger.Debug(res.Detail)
+	case res.Action == dns.None:
+		logger.Debug("nothing to write")
 	}
-	if h.metrics.Report(key, res.State, res.Warning) {
+	if emit {
 		h.recorder.Event(vm, corev1.EventTypeWarning, res.Warning.Reason, res.Warning.Message)
 	}
 	h.metrics.Success(h.now())
@@ -120,8 +130,9 @@ func (h *Handler) OnChange(key string, vm *kubevirtv1.VirtualMachine) (*kubevirt
 	return nil, nil
 }
 
-// inputs reads caches only. A cache error other than NotFound is transient.
-func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine) (dns.Inputs, error) {
+// inputs reads caches only. A cache error other than NotFound is transient. fqdn is the VM's, or "" if its
+// name has none.
+func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine, fqdn string) (dns.Inputs, error) {
 	in := dns.Inputs{VM: vm, Now: h.now()}
 	var err error
 
@@ -150,7 +161,7 @@ func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine) (dns.Inputs, error) {
 			return dns.Inputs{}, err
 		}
 	}
-	if fqdn, err := dns.FQDN(h.cfg, vm); err == nil {
+	if fqdn != "" {
 		claimants, err := h.epCache.GetByIndex(indexEndpointByFQDN, fqdn)
 		if err != nil {
 			return dns.Inputs{}, err
@@ -167,7 +178,7 @@ func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine) (dns.Inputs, error) {
 // apply executes res.Action. It returns an error only if it is transient; on a terminal one it adjusts
 // State and Warning. It counts an error only when it needs attention: stale-cache results (AlreadyExists on
 // Create, 409 or NotFound on Update, 409 on Delete) are optimistic concurrency working and the retry fixes them.
-func (h *Handler) apply(vm *kubevirtv1.VirtualMachine, cur *dnsv1alpha1.DNSEndpoint, res dns.Result) (dns.Result, error) {
+func (h *Handler) apply(logger *logrus.Entry, cur *dnsv1alpha1.DNSEndpoint, res dns.Result) (dns.Result, error) {
 	var err error
 	switch res.Action {
 	case dns.None:
@@ -185,24 +196,24 @@ func (h *Handler) apply(vm *kubevirtv1.VirtualMachine, cur *dnsv1alpha1.DNSEndpo
 		})
 	}
 
-	logger := logrus.WithFields(logrus.Fields{"vm": vm.Namespace + "/" + vm.Name, "action": metrics.Verb(res.Action)})
 	switch {
 	case err == nil:
 		h.metrics.Write(res.Action)
-		logger.Info("wrote DNSEndpoint")
+		logger.WithField("state", res.State).Info("wrote DNSEndpoint")
 	case res.Action == dns.Delete && apierrors.IsNotFound(err):
 		return res, nil
 	case staleCache(res.Action, err):
 		return res, err
 	case res.Action == dns.Create && apierrors.IsForbidden(err) && apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause):
-		logger.WithError(err).Info("namespace is terminating, not creating DNSEndpoint")
+		// One per VM of a namespace being deleted, and expected: debug, as client-go's own recorder does.
 		res.State, res.Warning = dns.Waiting, nil
+		logger.WithError(err).WithField("state", res.State).Debug("namespace is terminating, not creating DNSEndpoint")
 	case res.Action != dns.Delete && apierrors.IsInvalid(err):
 		// Our output and the installed CRD disagree, and retrying cannot fix that.
 		h.metrics.Error()
-		logger.WithError(err).Error("DNSEndpoint rejected by the apiserver")
 		res.State = dns.Rejected
 		res.Warning = &dns.Warning{Reason: dns.ReasonDNSEndpointRejected, Message: err.Error()}
+		logger.WithError(err).WithField("state", res.State).Error("DNSEndpoint rejected by the apiserver")
 	default:
 		h.metrics.Error()
 		return res, err
