@@ -273,6 +273,7 @@ The rules below are not part of the chart. They assume the scrape job is named `
 | `VMDNSControllerStaleDNSEndpoints` | A `stale` object stays for 15 minutes, so the garbage collector is not progressing |
 | `VMDNSControllerReconcileErrors` | `vmdns_reconcile_errors_total` increased in 15 minutes, for example after the RBAC on `dnsendpoints` was removed. An isolated 409 does not fire it |
 | `VMDNSControllerWorkerStuck`, `VMDNSControllerNoRecentReconcile` | One reconcile ran for more than 5 minutes, or the last success is older than 15 minutes while the queue has work for 15 minutes. The second one needs pending work, because reconciles only run on events and a quiet cluster can go a long time without one |
+| `VMDNSControllerNotStarted` | The `DNSEndpoint` API is served, but no pod has started its controllers for 15 minutes: no pod holds the Lease, or the leader is stuck in its first cache sync, for example after an RBAC change on a watched resource. The two alerts above cannot see this case, because the workqueue series appear only after that sync |
 
 <!-- prometheus-rule:begin -->
 ```yaml
