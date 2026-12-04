@@ -13,7 +13,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const shutdownTimeout = 5 * time.Second
+// shutdownTimeout is how long a stop waits for the requests in flight. The tests shorten it.
+var shutdownTimeout = 5 * time.Second
 
 type Server struct {
 	srv   *http.Server
@@ -41,7 +42,8 @@ func New(addr string, reg *prometheus.Registry) *Server {
 // SetReady makes /readyz answer 200. The discovery gate calls it once the DNSEndpoint API is served.
 func (s *Server) SetReady() { s.ready.Store(true) }
 
-// Run serves until ctx ends, then shuts down. It returns nil on a clean shutdown.
+// Run serves until ctx ends, then shuts down. A connection still open at the deadline, such as a scrape in
+// flight or an idle keep-alive one, is closed: the stop was asked for, so it is not an error.
 func (s *Server) Run(ctx context.Context) error {
 	logrus.Infof("Starting HTTP server on %s", s.srv.Addr)
 	errCh := make(chan error, 1)
@@ -54,7 +56,8 @@ func (s *Server) Run(ctx context.Context) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := s.srv.Shutdown(shutdownCtx); err != nil {
-		return err
+		logrus.WithError(err).Warn("HTTP server did not drain, closing the remaining connections")
+		_ = s.srv.Close()
 	}
 	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
 		return err

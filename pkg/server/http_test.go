@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,16 +45,19 @@ func TestMetricsServesOnlyTheGivenRegistry(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "vmdns_probe 7")
 }
 
-func TestRunStopsWhenTheContextEnds(t *testing.T) {
+// serve runs a server of reg on a free port until the returned cancel, and returns its address and Run's result.
+func serve(t *testing.T, reg *prometheus.Registry) (addr string, cancel context.CancelFunc, done <-chan error) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	addr := l.Addr().String()
+	addr = l.Addr().String()
 	require.NoError(t, l.Close())
 
-	s := New(addr, prometheus.NewRegistry())
+	s := New(addr, reg)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
+	t.Cleanup(cancel)
+	ch := make(chan error, 1)
+	go func() { ch <- s.Run(ctx) }()
 
 	require.Eventually(t, func() bool {
 		resp, err := http.Get("http://" + addr + "/healthz")
@@ -63,12 +67,51 @@ func TestRunStopsWhenTheContextEnds(t *testing.T) {
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}, 5*time.Second, 10*time.Millisecond)
+	return addr, cancel, ch
+}
 
-	cancel()
+func returns(t *testing.T, done <-chan error) error {
+	t.Helper()
 	select {
 	case err := <-done:
-		assert.NoError(t, err)
+		return err
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not return after the context ended")
+		return nil
 	}
+}
+
+func TestRunStopsWhenTheContextEnds(t *testing.T) {
+	_, cancel, done := serve(t, prometheus.NewRegistry())
+
+	cancel()
+
+	assert.NoError(t, returns(t, done))
+}
+
+// A scrape that is still running when the stop's deadline passes is cut off, and the stop is still clean.
+func TestRunStopsCleanlyWithARequestInFlight(t *testing.T) {
+	old := shutdownTimeout
+	shutdownTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { shutdownTimeout = old })
+	entered, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var once sync.Once
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "vmdns_slow", Help: "x"}, func() float64 {
+		once.Do(func() { close(entered) })
+		<-release
+		return 0
+	}))
+	addr, cancel, done := serve(t, reg)
+	go func() {
+		if resp, err := http.Get("http://" + addr + "/metrics"); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-entered
+
+	cancel()
+
+	assert.NoError(t, returns(t, done))
 }
