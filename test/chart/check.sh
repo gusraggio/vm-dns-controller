@@ -59,10 +59,13 @@ check "no write verbs on kubevirt.io, network.harvesterhci.io or kubeovn.io" \
     | select(any(.verbs[]; IN("create", "update", "patch", "delete", "deletecollection", "*")))] | length == 0'
 
 # Leader election only reads and renews the Lease vm-dns-controller; the other Leases in kube-system
-# belong to kube-scheduler, kube-controller-manager and others.
-check "get and update only on the vm-dns-controller Lease" \
-  '[.[] | select(.kind == "Role") | .rules[] | select(.resources | index("leases"))
-    | .verbs == ["create"] or .resourceNames == ["vm-dns-controller"]] | length > 0 and all'
+# belong to kube-scheduler, kube-controller-manager and others. A create request carries no name, so
+# create needs a rule without resourceNames.
+check "create on Leases, and get and update only on the vm-dns-controller Lease" \
+  '[.[] | select(.kind == "ClusterRole" or .kind == "Role") | .rules[]
+    | select(any(.resources[]; . == "leases" or . == "*")) | {resources, resourceNames, verbs: (.verbs | sort)}] | sort
+    == [{resources: ["leases"], resourceNames: null, verbs: ["create"]},
+        {resources: ["leases"], resourceNames: ["vm-dns-controller"], verbs: ["get", "update"]}]'
 
 # A values file, as the add-on valuesContent is, parses numbers as float64: a large TTL must not render as 2.147483647e+09.
 printf 'zone: %s\nrecordTTL: 2147483647\n' "$ZONE" | helm template x "$CHART" -f - | grep -q -- '--record-ttl=2147483647$' \
