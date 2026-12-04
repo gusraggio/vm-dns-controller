@@ -51,7 +51,7 @@ var plannerIDNA = idna.New(idna.MapForLookup(), idna.Transitional(true), idna.St
 
 // FQDNsOf returns the canonical, sorted, distinct dnsNames the object publishes, or nil if it does not carry
 // ManagedLabel. Canonical means what the ExternalDNS planner compares: trimmed, mapped to ASCII (which lowercases),
-// one trailing dot dropped. Objects created before ExternalDNS v0.24.0 were never validated and may be non-ASCII.
+// one trailing dot dropped. Objects created before ExternalDNS v0.23.1 were never validated and may be non-ASCII.
 func FQDNsOf(obj *dnsv1alpha1.DNSEndpoint) []string {
 	if obj == nil || !hasManagedLabel(obj) {
 		return nil
