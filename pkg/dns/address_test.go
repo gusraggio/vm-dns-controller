@@ -129,6 +129,8 @@ func TestAddresses(t *testing.T) {
 	stale.State = "Stale"
 	noState := allocated(mac1, "10.0.0.1")
 	noState.State = ""
+	otherNetwork := allocated(mac1, "10.0.0.1")
+	otherNetwork.NetworkName = "default/net2"
 
 	tests := []struct {
 		name          string
@@ -219,7 +221,6 @@ func TestAddresses(t *testing.T) {
 			wantV4: []string{"10.0.2.1"},
 		},
 		{
-			// A MAC copied literally by vm-dhcp is not the form its DHCP server answers to, so we do not publish it.
 			name: "vmnetcfg written in canonical form joins a spec MAC written in uppercase",
 			in: dns.Inputs{
 				VM:     newVM(nicDef{"net1", "AA:BB:CC:DD:EE:01"}),
@@ -263,6 +264,16 @@ func TestAddresses(t *testing.T) {
 			name:          "vmnetcfg for another MAC is ignored",
 			in:            dns.Inputs{VM: newVM(nicDef{"net1", mac1}), NetCfg: netCfg(testUID, allocated(mac2, "10.0.0.2"))},
 			wantUnsourced: []string{"net1"},
+		},
+		{
+			// vm-dhcp keys an allocation by network and MAC: a NIC moved to another network keeps its MAC.
+			name: "vmnetcfg of another network is ignored",
+			in: dns.Inputs{
+				VM:     newVM(nicDef{"net1", mac1}),
+				NetCfg: netCfg(testUID, otherNetwork),
+				VMI:    newVMI(kubevirtv1.Running, vmiIface("net1", "10.0.2.1")),
+			},
+			wantV4: []string{"10.0.2.1"},
 		},
 		{
 			name:          "Allocated without an address falls through",
@@ -460,7 +471,8 @@ func TestAddresses(t *testing.T) {
 	}
 }
 
-// Uppercase, hyphens and dots are spelled the way vm-dhcp copies them: as-is to the vmnetcfg.
+// Uppercase, hyphens and dots are spelled the way vm-dhcp copies them: as-is to the vmnetcfg. That is not the
+// form its DHCP server answers to, so the guest never gets that IP and we do not publish it.
 func TestAddressesMACSpelling(t *testing.T) {
 	for _, spelling := range []string{"AA:BB:CC:DD:EE:01", "AA-BB-CC-DD-EE-01", "aa-bb-cc-dd-ee-01", "aabb.ccdd.ee01"} {
 		t.Run(spelling, func(t *testing.T) {
@@ -540,9 +552,11 @@ func TestAddressesPermutation(t *testing.T) {
 	build := func() dns.Inputs {
 		vm := withPodNetwork(newVM(nics...))
 		vm.Annotations = map[string]string{dns.StaticIPAnnotationPrefix + "net4": "10.0.3.4"}
+		net2 := allocated(mac2, "10.0.0.2")
+		net2.NetworkName = "default/net2"
 		return dns.Inputs{
 			VM:     vm,
-			NetCfg: netCfg(testUID, allocated(mac1, "10.0.0.1"), allocated(mac2, "10.0.0.2"), allocated("aa:bb:cc:dd:ee:09", "10.0.0.9")),
+			NetCfg: netCfg(testUID, allocated(mac1, "10.0.0.1"), net2, allocated("aa:bb:cc:dd:ee:09", "10.0.0.9")),
 			OVNIPs: []*kubeovnv1.IP{ovnIP("aa:bb:cc:dd:ee:03", "10.0.1.3", "fd00::3"), ovnIP("aa:bb:cc:dd:ee:04", "", ""), ovnIP(mac2, "10.0.1.2", "fd00::2")},
 			VMI: newVMI(kubevirtv1.Running,
 				vmiIface("net1", "10.0.2.1"), vmiIface("net2", "10.0.2.2"), vmiIface("net5", "10.0.2.5", "10.0.2.6"), vmiIface("eth0", "10.9.9.9")),

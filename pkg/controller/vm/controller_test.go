@@ -631,7 +631,7 @@ func TestOnChange_EventOrderDoesNotChangeTheResult(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "kubevirt.io/v1", Kind: "VirtualMachine", Name: testName, UID: testUID}},
 		},
 		Status: networkv1alpha1.VirtualMachineNetworkConfigStatus{NetworkConfigs: []networkv1alpha1.NetworkConfigStatus{
-			{MACAddress: testMAC, AllocatedIPAddress: "10.3.3.3", State: "Allocated"},
+			{MACAddress: testMAC, NetworkName: "default/net1", AllocatedIPAddress: "10.3.3.3", State: "Allocated"},
 		}},
 	}
 	ovn := &kubeovnv1.IP{

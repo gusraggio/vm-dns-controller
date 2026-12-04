@@ -23,6 +23,8 @@ type VirtualMachineNetworkConfigStatus struct {
 type NetworkConfigStatus struct {
 	AllocatedIPAddress string `json:"allocatedIPAddress,omitempty"`
 	MACAddress         string `json:"macAddress,omitempty"`
+	// NetworkName is the Multus network of the NIC, copied from the VM spec.
+	NetworkName string `json:"networkName,omitempty"`
 	// State is one of Allocated, Pending or Stale.
 	State string `json:"state,omitempty"`
 }

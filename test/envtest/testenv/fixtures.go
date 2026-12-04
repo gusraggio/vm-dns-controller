@@ -100,7 +100,8 @@ func CreateNetCfg(t testing.TB, cfg *rest.Config, vm *kubevirtv1.VirtualMachine,
 	created, err := res.Create(context.Background(), obj, metav1.CreateOptions{})
 	require.NoError(t, err)
 	created.Object["status"] = map[string]any{"networkConfigs": []any{map[string]any{
-		"state": "Allocated", "macAddress": MAC(vm.Name), "allocatedIPAddress": ip,
+		"state": "Allocated", "networkName": vm.Spec.Template.Spec.Networks[0].Multus.NetworkName, "macAddress": MAC(vm.Name),
+		"allocatedIPAddress": ip,
 	}}}
 	_, err = res.UpdateStatus(context.Background(), created, metav1.UpdateOptions{})
 	require.NoError(t, err)

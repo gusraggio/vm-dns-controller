@@ -13,8 +13,9 @@ import (
 
 // nic is an eligible interface of the VM: a Multus network.
 type nic struct {
-	name string
-	mac  string // CanonicalMAC of the NIC's MAC; "" if it has none or it does not parse
+	name    string
+	network string // the Multus networkName, as written in the spec
+	mac     string // CanonicalMAC of the NIC's MAC; "" if it has none or it does not parse
 }
 
 // source yields the raw address candidates one IP source has for a NIC.
@@ -110,7 +111,7 @@ func eligibleNICs(vm *kubevirtv1.VirtualMachine) []nic {
 				mac = iface.MacAddress // the spec wins over the annotation, as in vm-dhcp
 			}
 		}
-		n := nic{name: network.Name}
+		n := nic{name: network.Name, network: network.Multus.NetworkName}
 		n.mac, _ = CanonicalMAC(mac)
 		nics = append(nics, n)
 	}
@@ -130,8 +131,9 @@ func annotatedMACs(vm *kubevirtv1.VirtualMachine) map[string]string {
 	return macs
 }
 
-// fromNetCfg joins by the literal MAC: vm-dhcp serves leases keyed by the exact string it copied from the spec,
-// so a vmnetcfg written with another form of the MAC is an IP the guest never gets.
+// fromNetCfg joins only an entry of the NIC's network whose MAC is the canonical form of the NIC's MAC. vm-dhcp
+// keys an allocation by both, copied as-is from the spec, and its DHCP server serves the pool of that network and
+// answers only to the canonical MAC: any other entry is an IP the guest never gets.
 // Only a vmnetcfg of this very VM counts: vm-dhcp sets the ownerRef, and one left by an earlier VM of the same
 // name or stuck in Terminating after the add-on was disabled must not win.
 func fromNetCfg(_ Config, in Inputs, n nic) []string {
@@ -141,7 +143,7 @@ func fromNetCfg(_ Config, in Inputs, n nic) []string {
 	}
 	var out []string
 	for _, c := range nc.Status.NetworkConfigs {
-		if c.State == netCfgAllocated && c.MACAddress == n.mac {
+		if c.State == netCfgAllocated && c.NetworkName == n.network && c.MACAddress == n.mac {
 			out = append(out, c.AllocatedIPAddress)
 		}
 	}

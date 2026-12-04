@@ -97,9 +97,9 @@ func vmiIface(name string, ips ...string) kubevirtv1.VirtualMachineInstanceNetwo
 	return kubevirtv1.VirtualMachineInstanceNetworkInterface{Name: name, IPs: ips}
 }
 
-// allocated is a vmnetcfg entry as vm-dhcp writes it, with the MAC copied from the VM spec.
+// allocated is a vmnetcfg entry as vm-dhcp writes it for the NIC net1, with the MAC copied from the VM spec.
 func allocated(mac, ip string) networkv1alpha1.NetworkConfigStatus {
-	return networkv1alpha1.NetworkConfigStatus{MACAddress: mac, AllocatedIPAddress: ip, State: "Allocated"}
+	return networkv1alpha1.NetworkConfigStatus{MACAddress: mac, NetworkName: "default/net1", AllocatedIPAddress: ip, State: "Allocated"}
 }
 
 // netCfg is owned by the VM with the given UID, as vm-dhcp creates it (no controller flag).
