@@ -250,7 +250,8 @@ current-context: c
 }
 
 // Without the DNSEndpoint API the process stays alive and not ready, and the series that exist without it say 0.
-// When the API appears it becomes ready and reports which sources discovery found.
+// When the API appears it becomes ready and reports which sources discovery found. A second run with the static
+// source off reports it as off.
 func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 	env := testenv.StartForTest(t)
 	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD))
@@ -286,6 +287,12 @@ func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 	p.stop(t)
 	_, err := p.exits(t)
 	assert.NoError(t, err, "a signal ends the process cleanly")
+
+	opts := childOptions(t, env)
+	opts.StaticIPSource = false
+	off := startRun(t, opts)
+	off.waitReady(t)
+	assert.Equal(t, "0", series(t, off, `vmdns_source_enabled{source="static"}`), "the static source follows the flag")
 }
 
 // A SIGTERM while Start waits for the first cache sync is a normal stop: exit 0, not a fatal log, which in the
