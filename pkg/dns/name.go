@@ -10,7 +10,10 @@ import (
 )
 
 // maxFQDNLength is the longest name the DNSEndpoint CRD accepts without a trailing dot.
-const maxFQDNLength = 253
+const (
+	maxFQDNLength = 253
+	maxZoneLength = maxFQDNLength - len("a.b.")
+)
 
 // OptedIn reports whether the VM asked for a record.
 func OptedIn(vm *kubevirtv1.VirtualMachine) bool {
@@ -27,8 +30,9 @@ func NormalizeZone(zone string) (string, error) {
 	if z == "" {
 		return "", fmt.Errorf("zone must not be empty")
 	}
-	if len(z) > maxFQDNLength {
-		return "", fmt.Errorf("zone %q is longer than %d characters", zone, maxFQDNLength)
+	// Leave room for the shortest record, "a.b.<zone>"; a longer zone would make every VM invalid_name.
+	if len(z) > maxZoneLength {
+		return "", fmt.Errorf("zone %q is longer than %d characters", zone, maxZoneLength)
 	}
 	for _, label := range strings.Split(z, ".") {
 		if errs := validation.IsDNS1123Label(label); len(errs) > 0 {
