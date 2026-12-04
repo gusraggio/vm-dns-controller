@@ -67,7 +67,7 @@ A VM has a record while it has an IP from some source.
 | Opted in, running | Managed DHCP network config, Kube-OVN IP, VMI IPv4 or static-ip annotation | A (and AAAA from Kube-OVN) with the union of the addresses of its NICs |
 | Opted in, stopped | Managed DHCP network config, Kube-OVN IP (with `enableKeepVMIP`) or static-ip annotation | Kept, because the source still has the IP |
 | Opted in, stopped | VMI only | None |
-| Opted in, restarting, VMI is the only source | None until the guest agent reports | Deleted and recreated. With ExternalDNS `--policy=sync` the name returns NXDOMAIN while the VM boots. This is a known gap |
+| Opted in, restarting, VMI is the only source | None until the guest agent reports | Deleted and recreated. With ExternalDNS `--policy=sync` the name returns NXDOMAIN if an ExternalDNS sync runs during the boot. This is a known gap |
 | Opted in, running, VMI is the only source, the guest drops its address for a moment (for example an OS update restarts the guest network service and the agent together) | None until the next guest agent poll | Deleted and recreated at least 10 s later. With `--policy=sync` the name returns NXDOMAIN if an ExternalDNS sync falls in that window |
 | Being deleted | Any | Deleted at once, except with `--cascade=orphan` (see [Orphaned records](#orphaned-records)) |
 | Deleted | None | The Kubernetes garbage collector deletes it through the owner reference |

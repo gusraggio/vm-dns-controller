@@ -448,7 +448,7 @@ In steady state, every pass ends with `Action == None` and no API calls. Each Cr
 | Opted in, running | vmnetcfg Allocated, Kube-OVN IP, VMI IPv4 or static-ip | A (and AAAA from Kube-OVN) with the union of the addresses of its NICs |
 | Opted in, stopped | vmnetcfg, Kube-OVN (keep-vm-ip) or static-ip | Kept: the source still has the IP |
 | Opted in, stopped | VMI only | None |
-| Opted in, restarting, with the VMI as the only source | None until the agent reports | Deleted and recreated. With `--policy=sync` there is NXDOMAIN during boot (known gap) |
+| Opted in, restarting, with the VMI as the only source | None until the agent reports | Deleted and recreated. With `--policy=sync` there is NXDOMAIN if an ExternalDNS sync runs during the boot (known gap) |
 | Opted in, running, with the VMI as the only source, the guest drops its address for a moment (for example an OS update restarts the network service and the agent together) | None until the next guest agent poll | Deleted and recreated, at least 10 s later (§13) |
 | With deletionTimestamp | Any | Deleted at once, except with the `orphan` finalizer (`--cascade=orphan`): not touched, the GC removes the ownerRef and it stays orphaned and published (§8.2) |
 | Deleted | — | The GC deletes it (except with `--cascade=orphan`: the GC already removed the ownerRef and the object stays orphaned, §8.2) |

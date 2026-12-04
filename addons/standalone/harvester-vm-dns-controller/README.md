@@ -17,7 +17,7 @@ spec:
 
 - The address of a NIC that no source knows is not published: a VLAN with external DHCP or an address set inside the guest, and no guest agent. Use the guest agent, Managed DHCP (the vm-dhcp add-on) or the static-ip source (`sources.staticIP`).
 - A VM with only the pod network (management network, masquerade) gets no record.
-- When the VMI (guest agent) is the only source, a restarting VM loses its record until the agent reports again, so the name returns NXDOMAIN while the VM boots. A running VM also loses it for at least 10 s when the guest drops its address while the agent reconnects, for example during an OS update.
+- When the VMI (guest agent) is the only source, a restarting VM loses its record until the agent reports again, and the name returns NXDOMAIN if an ExternalDNS sync runs during the boot. A running VM can also lose it, for at least 10 s, when the guest drops its address while the agent reconnects (for example during an OS update) and a KubeVirt poll sees no address.
 - Kube-OVN addresses need `spec.components.enableKeepVMIP: true` in the kubeovn-operator `Configuration` (`kube-system/kubeovn`), which is the default.
 
 See the [project README](https://github.com/gusraggio/vm-dns-controller#limits) for all the limits.
