@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks the chart: lint, render, schema rejections, and no write verbs on the source APIs.
-# Needs helm, kubectl and jq.
+# Needs helm, yq (mikefarah v4) and jq. It needs no cluster.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -8,10 +8,11 @@ CHART=chart
 ZONE=vms.dc1.example.com
 
 helm lint "$CHART" --set zone="$ZONE" --strict
+# The render as a JSON array of objects, for the checks below.
 RENDER=$(mktemp)
 trap 'rm -f "$RENDER"' EXIT
-helm template harvester-vm-dns-controller "$CHART" --namespace harvester-system --set zone="$ZONE" > "$RENDER"
-kubectl apply --dry-run=client -f "$RENDER"
+helm template harvester-vm-dns-controller "$CHART" --namespace harvester-system --set zone="$ZONE" \
+  | yq ea -o json '[.]' > "$RENDER"
 
 # expect_fail <description> <helm --set arguments...>: the render must be rejected.
 expect_fail() {
@@ -27,8 +28,13 @@ expect_ok() {
   helm template x "$CHART" "$@" > /dev/null
   echo "ok: accepted $what"
 }
+# check <description> <jq filter over the render>: the filter must be true.
+check() {
+  jq -e "$2" "$RENDER" > /dev/null || { echo "FAIL: $1" >&2; exit 1; }
+  echo "ok: $1"
+}
 
-expect_fail "a missing zone" 
+expect_fail "a missing zone"
 expect_fail "a zone with an underscore" --set zone=bad_zone.example.com
 expect_fail "a zone with an empty label" --set zone=a..example.com
 expect_fail "a zone with a label that starts with a hyphen" --set zone=-a.example.com
@@ -42,10 +48,7 @@ expect_ok "the largest TTL" --set zone="$ZONE" --set recordTTL=2147483647
 
 # CI grep of the design (section 12): the chart grants no write verb on the source APIs.
 # A wildcard API group counts, because it includes them.
-helm template x "$CHART" --namespace harvester-system --set zone="$ZONE" \
-  | kubectl apply --dry-run=client -o json -f - \
-  | jq -e '[.items[] | select(.kind == "ClusterRole" or .kind == "Role") | .rules[]
-      | select(any(.apiGroups[]; . == "*" or . == "kubevirt.io" or . == "network.harvesterhci.io" or . == "kubeovn.io"))
-      | select(any(.verbs[]; IN("create", "update", "patch", "delete", "deletecollection", "*")))] | length == 0' > /dev/null \
-  || { echo "FAIL: the chart grants a write verb on kubevirt.io, network.harvesterhci.io or kubeovn.io" >&2; exit 1; }
-echo "ok: no write verbs on kubevirt.io, network.harvesterhci.io or kubeovn.io"
+check "no write verbs on kubevirt.io, network.harvesterhci.io or kubeovn.io" \
+  '[.[] | select(.kind == "ClusterRole" or .kind == "Role") | .rules[]
+    | select(any(.apiGroups[]; . == "*" or . == "kubevirt.io" or . == "network.harvesterhci.io" or . == "kubeovn.io"))
+    | select(any(.verbs[]; IN("create", "update", "patch", "delete", "deletecollection", "*")))] | length == 0'
