@@ -1,4 +1,4 @@
-package server_test
+package server
 
 import (
 	"context"
@@ -11,8 +11,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/gusraggio/vm-dns-controller/pkg/server"
 )
 
 func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
@@ -23,15 +21,15 @@ func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 }
 
 func TestReadyzFollowsSetReadyAndHealthzNever(t *testing.T) {
-	s := server.New(":0", prometheus.NewRegistry())
+	s := New(":0", prometheus.NewRegistry())
 
-	assert.Equal(t, http.StatusOK, get(t, s.Handler(), "/healthz").Code)
-	assert.Equal(t, http.StatusServiceUnavailable, get(t, s.Handler(), "/readyz").Code)
+	assert.Equal(t, http.StatusOK, get(t, s.srv.Handler, "/healthz").Code)
+	assert.Equal(t, http.StatusServiceUnavailable, get(t, s.srv.Handler, "/readyz").Code)
 
 	s.SetReady()
 
-	assert.Equal(t, http.StatusOK, get(t, s.Handler(), "/healthz").Code)
-	assert.Equal(t, http.StatusOK, get(t, s.Handler(), "/readyz").Code)
+	assert.Equal(t, http.StatusOK, get(t, s.srv.Handler, "/healthz").Code)
+	assert.Equal(t, http.StatusOK, get(t, s.srv.Handler, "/readyz").Code)
 }
 
 func TestMetricsServesOnlyTheGivenRegistry(t *testing.T) {
@@ -40,7 +38,7 @@ func TestMetricsServesOnlyTheGivenRegistry(t *testing.T) {
 	reg.MustRegister(g)
 	g.Set(7)
 
-	rec := get(t, server.New(":0", reg).Handler(), "/metrics")
+	rec := get(t, New(":0", reg).srv.Handler, "/metrics")
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "vmdns_probe 7")
@@ -52,7 +50,7 @@ func TestRunStopsWhenTheContextEnds(t *testing.T) {
 	addr := l.Addr().String()
 	require.NoError(t, l.Close())
 
-	s := server.New(addr, prometheus.NewRegistry())
+	s := New(addr, prometheus.NewRegistry())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Run(ctx) }()

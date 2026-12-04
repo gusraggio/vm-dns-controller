@@ -41,8 +41,6 @@ func New(addr string, reg *prometheus.Registry) *Server {
 // SetReady makes /readyz answer 200. The discovery gate calls it once the DNSEndpoint API is served.
 func (s *Server) SetReady() { s.ready.Store(true) }
 
-func (s *Server) Handler() http.Handler { return s.srv.Handler }
-
 // Run serves until ctx ends, then shuts down. It returns nil on a clean shutdown.
 func (s *Server) Run(ctx context.Context) error {
 	logrus.Infof("Starting HTTP server on %s", s.srv.Addr)
