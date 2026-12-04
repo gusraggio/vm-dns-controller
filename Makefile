@@ -35,7 +35,7 @@ DOCKER_BUILD = docker build $(MK_DOCKER_PULL) \
 
 .DEFAULT_GOAL := ci
 
-.PHONY: build validate test test-envtest package ci gen-version-env clean clean-all run-controller
+.PHONY: build validate validate-ci test test-envtest package ci gen-version-env clean clean-all run-controller
 
 # ---- gen-version-env ----
 gen-version-env:
@@ -55,6 +55,11 @@ validate: gen-version-env
 	$(BANNER)
 	$(DOCKER_BUILD) --target validate
 
+# ---- validate-ci ----
+validate-ci: gen-version-env
+	$(BANNER)
+	$(DOCKER_BUILD) --target validate-ci
+
 # ---- test ----
 test: gen-version-env
 	$(BANNER)
@@ -71,7 +76,7 @@ package: build
 	ARCH=$(MK_HOST_ARCH) $(ROOT)/scripts/package
 
 # ---- ci ----
-ci: validate build test
+ci: validate validate-ci build test
 
 # ---- clean ----
 clean:

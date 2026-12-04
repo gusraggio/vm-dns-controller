@@ -35,6 +35,16 @@ jobs:
           exit 1
         fi
 
+  # go generate and go mod tidy in the builder image must leave the tree unchanged.
+  validate-ci:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Check generated code and go.mod
+      run: make validate-ci
+
   test:
     runs-on: ubuntu-latest
     steps:

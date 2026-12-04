@@ -34,6 +34,18 @@ RUN --mount=type=cache,target=/go/pkg/mod,id=vm-dns-controller-go-mod-${MK_REPO_
     --mount=type=cache,target=/go/src/github.com/gusraggio/vm-dns-controller/.cache/go-build,id=vm-dns-controller-go-build-${MK_REPO_ID} \
     ./scripts/validate
 
+# ---- validate-ci ----
+FROM base AS validate-ci
+ARG MK_REPO_ID
+# pkg/codegen unsets GOPATH, and HOME is the source tree: without this, its module downloads land in
+# ./go, where go mod tidy reads them as packages of this module.
+ENV GOMODCACHE=/go/pkg/mod
+# The build context has no .git: commit the copied tree so that the script sees what generation changes.
+RUN git init -q && git add . && git -c user.name=ci -c user.email=ci@example.com commit -q -m validate-ci
+RUN --mount=type=cache,target=/go/pkg/mod,id=vm-dns-controller-go-mod-${MK_REPO_ID} \
+    --mount=type=cache,target=/go/src/github.com/gusraggio/vm-dns-controller/.cache/go-build,id=vm-dns-controller-go-build-${MK_REPO_ID} \
+    ./scripts/validate-ci
+
 # ---- test ----
 FROM base AS test
 ARG MK_REPO_ID

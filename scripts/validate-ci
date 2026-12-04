@@ -1,0 +1,18 @@
+#!/bin/bash
+# Fails when go generate or go mod tidy changes the tree. It runs in the builder image: a Go newer
+# than 1.26 deletes most of the generated code without an error.
+set -e
+
+cd $(dirname $0)/..
+
+echo "Running code generation and dependency check..."
+go generate
+go mod tidy
+
+# Untracked files are left out: go writes its telemetry under $HOME/.config, which is the source tree here.
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+	echo "ERROR: go generate or go mod tidy changed the tree."
+	echo "Run them with Go 1.26 (for example GOTOOLCHAIN=go1.26.4 go generate) and commit the result."
+	git status --short
+	exit 1
+fi
