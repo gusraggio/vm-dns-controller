@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # pkg/dns is a pure core: it decides from values and never touches clients, caches or logs.
+        dns-core:
+          files:
+            - "**/pkg/dns/**"
+          deny:
+            - pkg: k8s.io/client-go
+              desc: pkg/dns is pure; do I/O in pkg/controller
+            - pkg: github.com/rancher
+              desc: pkg/dns is pure; do I/O in pkg/controller
+            - pkg: github.com/sirupsen/logrus
+              desc: pkg/dns is pure; return a Detail string and let the shell log it
