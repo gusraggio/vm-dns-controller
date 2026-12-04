@@ -1,0 +1,66 @@
+groups:
+- name: vm-dns-controller
+  rules:
+  - alert: VMDNSControllerTargetMissing
+    expr: absent(up{job="harvester-vm-dns-controller"} == 1)
+    for: 10m
+    labels:
+      severity: critical
+    annotations:
+      summary: The vm-dns-controller metrics target is down or missing.
+  - alert: VMDNSControllerRestarting
+    expr: increase(kube_pod_container_status_restarts_total{namespace="harvester-system",container="harvester-vm-dns-controller"}[1h]) > 2
+    labels:
+      severity: warning
+    annotations:
+      summary: vm-dns-controller restarted more than twice in the last hour.
+  - alert: VMDNSControllerOOMKilled
+    expr: |
+      kube_pod_container_status_last_terminated_reason{namespace="harvester-system",container="harvester-vm-dns-controller",reason="OOMKilled"} == 1
+        and on (namespace, pod, container)
+      increase(kube_pod_container_status_restarts_total{namespace="harvester-system",container="harvester-vm-dns-controller"}[10m]) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: vm-dns-controller was OOMKilled. It has no memory limit, so the node ran out of memory.
+  - alert: VMDNSControllerVMsNeedAttention
+    expr: max(vmdns_vms{state=~"not_owned|name_conflict|rejected"}) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: Some VMs are not published (not_owned, name_conflict or rejected). Check the Warning events on the VMs.
+  - alert: VMDNSControllerUnmanagedDNSEndpoints
+    expr: max(vmdns_dnsendpoints{state=~"orphaned|foreign"}) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: DNSEndpoints with the vm-dns-controller label that no VM owns are still published.
+  - alert: VMDNSControllerStaleDNSEndpoints
+    expr: max(vmdns_dnsendpoints{state="stale"}) > 0
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: DNSEndpoints of a recreated VM were not garbage collected for 15 minutes.
+  - alert: VMDNSControllerReconcileErrors
+    expr: sum(increase(vmdns_reconcile_errors_total[15m])) > 0
+    labels:
+      severity: warning
+    annotations:
+      summary: API calls of vm-dns-controller fail (422, RBAC, 5xx, 429 or timeouts).
+  - alert: VMDNSControllerWorkerStuck
+    expr: max(workqueue_longest_running_processor_seconds{job="harvester-vm-dns-controller"}) > 300
+    labels:
+      severity: warning
+    annotations:
+      summary: A vm-dns-controller worker has run one reconcile for more than 5 minutes.
+  - alert: VMDNSControllerNoRecentReconcile
+    expr: |
+      time() - max(vmdns_last_successful_reconcile_timestamp_seconds) > 900
+        and on ()
+      max(workqueue_depth{job="harvester-vm-dns-controller"}) > 0
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: vm-dns-controller has pending work and no successful reconcile for 15 minutes.

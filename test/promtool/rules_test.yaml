@@ -1,0 +1,191 @@
+# Run with test/promtool/run.sh.
+rule_files:
+- rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+# The README errors alert fires when the counter rises, for example with the
+# write verbs removed from the ClusterRole.
+- name: reconcile errors fire
+  interval: 1m
+  input_series:
+  - series: 'vmdns_reconcile_errors_total{job="harvester-vm-dns-controller"}'
+    values: '0x5 1+1x20'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VMDNSControllerReconcileErrors
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: VMDNSControllerReconcileErrors
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: API calls of vm-dns-controller fail (422, RBAC, 5xx, 429 or timeouts).
+
+# An isolated 409 is a stale-cache result: it does not move vmdns_reconcile_errors_total
+# and only shows in the lasso handler counter, so the errors alert stays quiet.
+- name: isolated 409 does not fire the errors alert
+  interval: 1m
+  input_series:
+  - series: 'vmdns_reconcile_errors_total{job="harvester-vm-dns-controller"}'
+    values: '0x30'
+  - series: 'lasso_controller_total_handler_execution{job="harvester-vm-dns-controller",handler_name="vm-dns-controller",has_error="true"}'
+    values: '0x5 1x25'
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VMDNSControllerReconcileErrors
+    exp_alerts: []
+
+# OnChange only runs on events: a quiet cluster with an old last success is not stuck.
+- name: old last success with an empty queue does not fire
+  interval: 1m
+  input_series:
+  - series: 'vmdns_last_successful_reconcile_timestamp_seconds{job="harvester-vm-dns-controller"}'
+    values: '1x240'
+  - series: 'workqueue_depth{job="harvester-vm-dns-controller",name="vm-dns-controller"}'
+    values: '0x240'
+  alert_rule_test:
+  - eval_time: 200m
+    alertname: VMDNSControllerNoRecentReconcile
+    exp_alerts: []
+
+- name: old last success with pending work fires after 15 minutes
+  interval: 1m
+  input_series:
+  - series: 'vmdns_last_successful_reconcile_timestamp_seconds{job="harvester-vm-dns-controller"}'
+    values: '1x240'
+  - series: 'workqueue_depth{job="harvester-vm-dns-controller",name="vm-dns-controller"}'
+    values: '3x240'
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: VMDNSControllerNoRecentReconcile
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: VMDNSControllerNoRecentReconcile
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: vm-dns-controller has pending work and no successful reconcile for 15 minutes.
+
+- name: long-running worker fires
+  interval: 1m
+  input_series:
+  - series: 'workqueue_longest_running_processor_seconds{job="harvester-vm-dns-controller",name="vm-dns-controller"}'
+    values: '0x5 400x5'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VMDNSControllerWorkerStuck
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: VMDNSControllerWorkerStuck
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: A vm-dns-controller worker has run one reconcile for more than 5 minutes.
+
+# The workqueue series of other Harvester controllers must not trip this alert.
+- name: workqueue of another job is ignored
+  interval: 1m
+  input_series:
+  - series: 'workqueue_longest_running_processor_seconds{job="other-controller",name="other"}'
+    values: '900x10'
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: VMDNSControllerWorkerStuck
+    exp_alerts: []
+
+- name: VM and DNSEndpoint states
+  interval: 1m
+  input_series:
+  - series: 'vmdns_vms{state="published"}'
+    values: '5x30'
+  - series: 'vmdns_vms{state="name_conflict"}'
+    values: '0x5 1x25'
+  - series: 'vmdns_dnsendpoints{state="orphaned"}'
+    values: '0x5 1x25'
+  - series: 'vmdns_dnsendpoints{state="stale"}'
+    values: '0x5 1x25'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: VMDNSControllerVMsNeedAttention
+    exp_alerts: []
+  - eval_time: 10m
+    alertname: VMDNSControllerVMsNeedAttention
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: Some VMs are not published (not_owned, name_conflict or rejected). Check the Warning events on the VMs.
+  - eval_time: 10m
+    alertname: VMDNSControllerUnmanagedDNSEndpoints
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: DNSEndpoints with the vm-dns-controller label that no VM owns are still published.
+  # stale: pending for 15 minutes first
+  - eval_time: 15m
+    alertname: VMDNSControllerStaleDNSEndpoints
+    exp_alerts: []
+  - eval_time: 25m
+    alertname: VMDNSControllerStaleDNSEndpoints
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+      exp_annotations:
+        summary: DNSEndpoints of a recreated VM were not garbage collected for 15 minutes.
+
+- name: target missing
+  interval: 1m
+  input_series:
+  - series: 'up{job="harvester-vm-dns-controller",instance="10.42.0.5:8080"}'
+    values: '1x5 0x30'
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: VMDNSControllerTargetMissing
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: VMDNSControllerTargetMissing
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+      exp_annotations:
+        summary: The vm-dns-controller metrics target is down or missing.
+
+- name: restarts and OOMKilled
+  interval: 1m
+  input_series:
+  - series: 'kube_pod_container_status_restarts_total{namespace="harvester-system",pod="harvester-vm-dns-controller-abc",container="harvester-vm-dns-controller"}'
+    values: '0x5 1+1x5 6x20'
+  - series: 'kube_pod_container_status_last_terminated_reason{namespace="harvester-system",pod="harvester-vm-dns-controller-abc",container="harvester-vm-dns-controller",reason="OOMKilled"}'
+    values: '0x5 1x25'
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: VMDNSControllerRestarting
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: harvester-system
+        pod: harvester-vm-dns-controller-abc
+        container: harvester-vm-dns-controller
+      exp_annotations:
+        summary: vm-dns-controller restarted more than twice in the last hour.
+  - eval_time: 9m
+    alertname: VMDNSControllerOOMKilled
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        namespace: harvester-system
+        pod: harvester-vm-dns-controller-abc
+        container: harvester-vm-dns-controller
+        reason: OOMKilled
+      exp_annotations:
+        summary: vm-dns-controller was OOMKilled. It has no memory limit, so the node ran out of memory.
+  # The last terminated reason stays OOMKilled after the restarts stop: no new alert.
+  - eval_time: 28m
+    alertname: VMDNSControllerOOMKilled
+    exp_alerts: []
