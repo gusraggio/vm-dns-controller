@@ -16,7 +16,16 @@ var states = []dns.State{
 	dns.Published, dns.Waiting, dns.NoIPSource, dns.InvalidName, dns.NameConflict, dns.NotOwned, dns.Rejected,
 }
 
-var verbs = []string{"create", "update", "delete"}
+// verbs are the labels of vmdns_writes_total, one per action that writes.
+var verbs = map[dns.Action]string{dns.Create: "create", dns.Update: "update", dns.Delete: "delete"}
+
+// Verb names an action in vmdns_writes_total and in the log. None, which writes nothing, is "none".
+func Verb(a dns.Action) string {
+	if v, ok := verbs[a]; ok {
+		return v
+	}
+	return "none"
+}
 
 // NewRegistry returns the registry /metrics serves. It must run before any controller factory exists:
 // workqueue.SetProvider, which MustRegisterWithWorkqueue calls, only applies to queues created afterwards.
@@ -143,7 +152,7 @@ func (m *Metrics) forget(key string) {
 	m.vms.WithLabelValues(string(prev.state)).Set(float64(m.counts[prev.state]))
 }
 
-func (m *Metrics) Write(verb string) { m.writes.WithLabelValues(verb).Inc() }
+func (m *Metrics) Write(a dns.Action) { m.writes.WithLabelValues(Verb(a)).Inc() }
 
 func (m *Metrics) Error() { m.errors.Inc() }
 

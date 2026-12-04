@@ -106,7 +106,7 @@ func (h *Handler) OnChange(key string, vm *kubevirtv1.VirtualMachine) (*kubevirt
 	}
 
 	fqdn, _ := dns.FQDN(h.cfg, vm)
-	logger := logrus.WithFields(logrus.Fields{"vm": key, "fqdn": fqdn, "state": res.State, "action": verb(res.Action)})
+	logger := logrus.WithFields(logrus.Fields{"vm": key, "fqdn": fqdn, "state": res.State, "action": metrics.Verb(res.Action)})
 	if res.Detail != "" {
 		logger.Debug(res.Detail)
 	}
@@ -185,10 +185,10 @@ func (h *Handler) apply(vm *kubevirtv1.VirtualMachine, cur *dnsv1alpha1.DNSEndpo
 		})
 	}
 
-	logger := logrus.WithFields(logrus.Fields{"vm": vm.Namespace + "/" + vm.Name, "action": verb(res.Action)})
+	logger := logrus.WithFields(logrus.Fields{"vm": vm.Namespace + "/" + vm.Name, "action": metrics.Verb(res.Action)})
 	switch {
 	case err == nil:
-		h.metrics.Write(verb(res.Action))
+		h.metrics.Write(res.Action)
 		logger.Info("wrote DNSEndpoint")
 	case res.Action == dns.Delete && apierrors.IsNotFound(err):
 		return res, nil
@@ -220,16 +220,4 @@ func staleCache(action dns.Action, err error) bool {
 		return apierrors.IsConflict(err)
 	}
 	return false
-}
-
-func verb(a dns.Action) string {
-	switch a {
-	case dns.Create:
-		return "create"
-	case dns.Update:
-		return "update"
-	case dns.Delete:
-		return "delete"
-	}
-	return "none"
 }

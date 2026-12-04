@@ -86,9 +86,9 @@ func TestSetSourceEnabled(t *testing.T) {
 func TestCounters(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
-	m.Write("create")
-	m.Write("create")
-	m.Write("delete")
+	m.Write(dns.Create)
+	m.Write(dns.Create)
+	m.Write(dns.Delete)
 	m.Error()
 	m.Success(time.Unix(1700000000, 0))
 

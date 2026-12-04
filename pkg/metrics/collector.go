@@ -22,9 +22,17 @@ var (
 		[]string{"type"}, nil)
 )
 
+// The states of vmdns_dnsendpoints.
+const (
+	endpointManaged  = "managed"
+	endpointStale    = "stale"
+	endpointOrphaned = "orphaned"
+	endpointForeign  = "foreign"
+)
+
 var (
-	endpointStates = []string{"managed", "stale", "orphaned", "foreign"}
-	recordTypes    = []string{"A", "AAAA"}
+	endpointStates = []string{endpointManaged, endpointStale, endpointOrphaned, endpointForeign}
+	recordTypes    = []string{dnsv1alpha1.RecordTypeA, dnsv1alpha1.RecordTypeAAAA}
 )
 
 type endpointCollector struct {
@@ -59,7 +67,7 @@ func (c *endpointCollector) Collect(ch chan<- prometheus.Metric) {
 			return
 		}
 		states[state]++
-		if state != "managed" {
+		if state != endpointManaged {
 			continue
 		}
 		for _, ep := range obj.Spec.Endpoints {
@@ -91,11 +99,11 @@ func (c *endpointCollector) state(obj *dnsv1alpha1.DNSEndpoint) (string, error) 
 	}
 	switch {
 	case own == dns.Ours:
-		return "managed", nil
+		return endpointManaged, nil
 	case own == dns.Stale:
-		return "stale", nil
+		return endpointStale, nil
 	case len(obj.OwnerReferences) == 0:
-		return "orphaned", nil
+		return endpointOrphaned, nil
 	}
-	return "foreign", nil
+	return endpointForeign, nil
 }
