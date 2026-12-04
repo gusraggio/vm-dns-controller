@@ -98,9 +98,9 @@ func startRun(t *testing.T, env *testenv.Env) *process {
 	go func() { p.done <- p.cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = p.cmd.Process.Kill() // a no-op once it has exited
-		<-p.done
+		err := <-p.done
 		if t.Failed() {
-			t.Logf("controller output:\n%s", p.out.String())
+			t.Logf("controller exit: %v, output:\n%s", err, p.out.String())
 		}
 	})
 	return p
