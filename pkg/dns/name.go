@@ -70,8 +70,9 @@ func FQDN(cfg Config, vm *kubevirtv1.VirtualMachine) (string, error) {
 	return fqdn, nil
 }
 
-// VMKeyForFQDN is the inverse of FQDN: it returns the only VM that can own fqdn under zone.
-// It is strict: uppercase, a trailing dot or any shape other than <name>.<namespace>.<zone> is not ok.
+// VMKeyForFQDN returns the only VM that can own fqdn under zone. It is strict: uppercase, a trailing dot or any shape
+// other than <name>.<namespace>.<zone> is not ok. It skips the IDNA check of FQDN because its input, FQDNsOf output,
+// is already mapped the way the planner maps it.
 func VMKeyForFQDN(zone, fqdn string) (namespace, name string, ok bool) {
 	rest, found := strings.CutSuffix(fqdn, "."+zone)
 	if !found || len(fqdn) > maxFQDNLength {

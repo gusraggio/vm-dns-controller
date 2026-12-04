@@ -32,7 +32,7 @@ func Decide(cfg Config, in Inputs) Result {
 		return release(own, "", nil, "VM is deleted or not opted in")
 	}
 
-	// A VM name that is not a DNS label cannot be published, and is never sanitized.
+	// A name FQDN rejects is never sanitized: not a DNS label, too long for the TXT registry, or read as other text.
 	fqdn, err := FQDN(cfg, vm)
 	if err != nil {
 		return release(own, InvalidName, &Warning{Reason: ReasonDNSNameInvalid, Message: err.Error()}, err.Error())
