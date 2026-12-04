@@ -14,19 +14,13 @@ type Request struct {
 	Status       int
 }
 
-// Requests records the traffic of the clients built from Config, and can run a hook before a request leaves.
-// Counting at the transport sees what the apiserver sees, so it catches loops that no unit test reaches.
+// Requests records the traffic of the clients built from Config. Counting at the transport sees what the
+// apiserver sees, so it catches loops that no unit test reaches.
 type Requests struct {
-	mu     sync.Mutex
-	log    []Request
-	before func(*http.Request)
-}
+	before func(*http.Request) // runs on the caller's goroutine before each request is sent; set at creation
 
-// Before sets a hook that runs, on the caller's goroutine, before each request is sent.
-func (r *Requests) Before(fn func(*http.Request)) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.before = fn
+	mu  sync.Mutex
+	log []Request
 }
 
 // Config returns a copy of cfg whose clients report to r.
@@ -34,11 +28,8 @@ func (r *Requests) Config(cfg *rest.Config) *rest.Config {
 	c := rest.CopyConfig(cfg)
 	c.Wrap(func(rt http.RoundTripper) http.RoundTripper {
 		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			r.mu.Lock()
-			before := r.before
-			r.mu.Unlock()
-			if before != nil {
-				before(req)
+			if r.before != nil {
+				r.before(req)
 			}
 			resp, err := rt.RoundTrip(req)
 			status := 0
