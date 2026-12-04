@@ -198,6 +198,24 @@ func TestWaitForDNSEndpoint_SurvivesDiscoveryErrors(t *testing.T) {
 	assert.Equal(t, 3+3, api.requestCount(), "three failed attempts, then one that asks for the three resources")
 }
 
+// The delay doubles up to maxDelay and stays there, so a CRD installed late is found within maxDelay.
+func TestWaitForDNSEndpoint_TheDelayStopsAtMaxDelay(t *testing.T) {
+	api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+	api.intercept = failFirst(5)
+	logs := captureLogs(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := WaitForDNSEndpoint(ctx, api.dc, time.Millisecond, 4*time.Millisecond)
+
+	require.NoError(t, err)
+	var delays []string
+	for _, e := range logs.AllEntries() {
+		delays = append(delays, strings.TrimPrefix(e.Message, "API discovery failed, retrying in "))
+	}
+	assert.Equal(t, []string{"1ms", "2ms", "4ms", "4ms", "4ms"}, delays)
+}
+
 func TestWaitForDNSEndpoint_EndsOnlyWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	api := newAPIServer(t) // the DNSEndpoint API is never served
