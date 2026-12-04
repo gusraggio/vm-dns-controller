@@ -89,6 +89,8 @@ pkg/controller/vm/{controller.go,resolve.go,*_test.go}  the only controller (I/O
 pkg/dns/{types.go,decide.go,name.go,address.go,endpoint.go,ownership.go,*_test.go}  pure core
 pkg/metrics/{metrics.go,collector.go}      per-key state, event gate, vmdns_* collectors
 pkg/server/http.go                         /healthz, /readyz, /metrics
+pkg/util/{fakeclient,fakecontroller}/      test adapters for the generated clients and caches, and a VM controller double
+generate.go                                go generate entry point (pkg/codegen)
 chart/                                     development copy of the Helm chart
 test/envtest/                              envtest suite against a real kube-apiserver
 test/chart/check.sh, test/promtool/        chart check and alert rule tests, without a cluster
@@ -761,7 +763,7 @@ There are five user-facing values: `zone`, `recordTTL`, `sources.staticIP`, `deb
 | `Metrics.Report` | First state with a Warning → emits; same pair → does not emit; the message changes (from "kept" to "not published") → emits; goes through a state without a Warning and back → emits; `Forget` deletes the entry |
 | Collector | Object Ours, Stale, without ownerReferences, with an ownerRef of another kind, without label (does not count), with the VM absent; name without the `vm-` prefix without ownerReferences (`orphaned`) and with some (`foreign`); `vmdns_records` counts A and AAAA only from `managed` objects |
 
-**Reconcile tests (`pkg/controller/vm`, fake clientset with fakeclients adapters, Harvester style):**
+**Reconcile tests (`pkg/controller/vm`, fake clientset with the `pkg/util/fakeclient` adapters, Harvester style):**
 - Create with label and ownerRef in a single call; second pass without writes.
 - An Update reverts a manual edit (`OnChange` called directly; the watch that triggers it is an envtest case).
 - Delete carries UID and resourceVersion preconditions.
@@ -805,7 +807,7 @@ There are five user-facing values: `zone`, `recordTTL`, `sources.staticIP`, `deb
 
 The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `vmdns_reconcile_errors_total` the errors alert fires; `VMDNSControllerNoRecentReconcile` does not fire with `workqueue_depth` at 0 even if the last success is hours old; an isolated 409, with `vmdns_reconcile_errors_total` flat (the 409 does not count, §6.5) and an increase of `lasso_controller_total_handler_execution{has_error="true"}`, does not fire the errors alert; `VMDNSControllerNotStarted` fires for a pod with the gate passed and no collector, and not during a rollout where the leader has one.
 
-**Versions.** Planned: envtest and the cluster checks for Harvester N = v1.10 (today v1.10.0-rc4; the latest GA is v1.9.1, from 2026-11-10, per `gh api repos/harvester/harvester/releases/latest`) and N+1 (master), each with its own VM and VMI CRDs and VMI fixtures. v1.9.x is not tested. RKE2 is the same in origin/v1.10 and in master (v1.36.6+rke2r1, `scripts/version-rke2`), so envtest 1.36 works for both. Today there is no N/N+1 matrix: CI runs one envtest job, with one set of CRDs (`test/envtest/crds/`) and one set of fixtures (`test/fixtures/v1.10.0-rc4/`), both exported from v1.10.0-rc4: Managed DHCP, Kube-OVN, Kube-OVN with two NICs, VLAN with agent (including shutting down and after a reboot inside the guest) and VLAN without agent. The `Addresses` and `Decide` tests also run on those fixtures.
+**Versions.** Planned: envtest and the cluster checks for Harvester N = v1.10 (today v1.10.0-rc4; the latest GA is v1.9.1, from 2026-11-10, per `gh api repos/harvester/harvester/releases/latest`) and N+1 (master), each with its own VM and VMI CRDs and VMI fixtures. v1.9.x is not tested. RKE2 is the same in origin/v1.10 and in master (v1.36.6+rke2r1, `scripts/version-rke2`), so envtest 1.36 works for both. Today there is no N/N+1 matrix: CI runs one envtest job, with one set of CRDs (`test/envtest/crds/`: the Harvester CRDs exported from v1.10.0-rc4 and the v0.24.0 DNSEndpoint CRD) and one set of fixtures (`test/fixtures/v1.10.0-rc4/`, exported from v1.10.0-rc4): Managed DHCP, Kube-OVN, Kube-OVN with two NICs, VLAN with agent (including shutting down and after a reboot inside the guest) and VLAN without agent. The `Addresses` and `Decide` tests also run on those fixtures.
 
 **CI greps.** The lint job fails on `OnRemove(`, `AddFinalizer`, `SetControllerReference` or `CreateOrUpdate` in `pkg/`. `test/chart/check.sh` (helm, yq and jq, no cluster) runs `helm lint` and the schema rejections, and checks the render: no write verb on `kubevirt.io`, `network.harvesterhci.io` or `kubeovn.io`; across Role and ClusterRole, the only rules on leases are `create` without resourceNames and `get`, `update` with resourceNames `[vm-dns-controller]`; `recordTTL` from a values file renders as an integer; only the pod mounts the token; a read-only root filesystem; and a memory limit with no CPU limit. The `validate-ci` job runs `go generate` and `go mod tidy` in the builder image. The image job builds a host-arch image and fails unless its configured user is 65532:65532.
 
