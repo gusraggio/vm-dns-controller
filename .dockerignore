@@ -1,0 +1,10 @@
+/build
+/.dapper
+/.cache
+/bin
+*.swp
+.idea
+*.DS_Store
+/.vscode
+/.docker
+.git

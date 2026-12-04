@@ -1,0 +1,30 @@
+#!/bin/bash
+set -e
+
+source $(dirname $0)/version
+
+cd $(dirname $0)/..
+
+echo "Packaging controller..."
+
+# Build container images
+IMAGE=${REPO}/vm-dns-controller:${TAG}
+DOCKERFILE=package/Dockerfile
+
+# bin/ is excluded from the main build context by .dockerignore; pass it as a
+# named build context so the package Dockerfile can reach it via COPY --from=bin.
+docker buildx build --load \
+  --build-context bin=./bin \
+  -f ${DOCKERFILE} -t ${IMAGE} .
+echo Built ${IMAGE}
+
+# Image push (if specified)
+IMAGE_PUSH=${REPO}/harvester-vm-dns-controller:${IMAGE_PUSH_TAG}
+docker tag "${IMAGE}" "${IMAGE_PUSH}"
+echo Tagged "${IMAGE_PUSH}"
+
+DOCKER_CONFIG=".docker"
+if [[ -n ${PUSH} ]];then
+  docker --config=${DOCKER_CONFIG} push "${IMAGE_PUSH}"
+  echo Pushed "${IMAGE_PUSH}"
+fi
