@@ -3,6 +3,7 @@ package testenv
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -28,13 +29,13 @@ type Controller struct {
 }
 
 // StartController runs the controller against the apiserver until Stop or the end of the test. The served APIs
-// are discovered at this moment, as the gate does.
-func (e *Env) StartController(t testing.TB, opts config.Options) *Controller {
+// are discovered at this moment, as the gate does. A non-nil before runs ahead of every request the controller sends.
+func (e *Env) StartController(t testing.TB, opts config.Options, before func(*http.Request)) *Controller {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	reqs := &Requests{}
+	reqs := &Requests{before: before}
 	cfg := reqs.Config(e.Cfg)
 	cfg.QPS, cfg.Burst = 100, 200
 	dc, err := discovery.NewDiscoveryClientForConfig(cfg)
