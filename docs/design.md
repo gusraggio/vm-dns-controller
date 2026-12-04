@@ -492,7 +492,7 @@ In steady state, every pass ends with `Action == None` and no API calls. Each of
 | Cache Get or GetByIndex | NotFound | Expected | The field stays nil | No |
 | Cache Get or GetByIndex | Other | Transient | Return the error (§6.1 step 1) | No: not an API error |
 | Create | AlreadyExists (the cache did not have the object) | Transient (stale cache) | Return the error; the backoff retries when the cache catches up | No: stale cache |
-| Create | Forbidden with cause `NamespaceTerminating` | Terminal | Log, State `waiting`, no Warning, nil. The VM deletion reaches step 0 or step 2 | No |
+| Create | Forbidden with cause `NamespaceTerminating` | Terminal | Debug log (as client-go's event recorder does for this cause), State `waiting`, no Warning, nil. The VM deletion reaches step 0 or step 2 | No |
 | Create or Update | Invalid (422, CRD validation) | Terminal | State `rejected`, Warning `DNSEndpointRejected` with the apiserver message, error log, nil. A 422 means our output and the installed CRD do not match, and retrying does not fix it | Yes |
 | Update | Conflict (409) | Transient (stale cache) | Return the error; lasso does not log Conflicts | No: stale cache |
 | Update | NotFound | Transient (stale cache) | Return the error | No: stale cache |
@@ -500,6 +500,8 @@ In steady state, every pass ends with `Action == None` and no API calls. Each of
 | Delete | Conflict (precondition failed) | Transient (stale cache) | Return the error; the next pass classifies again | No: stale cache |
 | Any | Timeout, 5xx, 429, Forbidden by RBAC | Transient | Return the error | Yes. RBAC errors show up as a rising counter |
 | Recorder | Any | Ignored | It is asynchronous and best-effort | No |
+
+**Why `NamespaceTerminating` is attempted at all.** The namespace controller deletes the DNSEndpoints before the VMs get their deletionTimestamp, so each VM in a namespace being deleted asks for a Create once. [Lab] Deleting a namespace with 10,000 opted-in VMs gave 3,398 rejected Creates, about one per VM, at the 20 QPS bound for about 170 s. Skipping them needs a namespace cache and `namespaces` list and watch, and the branch would stay anyway for cache lag, so it is not done.
 
 **Why the stale cache does not count.** AlreadyExists on Create, 409 or NotFound on Update, and the precondition 409 on Delete come from reading the cache before the event of a recent write arrives: ours, the GC's (§6.2 step 2), ExternalDNS's on `status`, or a user's. This is optimistic concurrency working, and the retry resolves it. If they counted, a single 409 would fire the README errors alert (`increase(...[15m]) > 0`, §10.2). The other option was a sustained alert, and it is discarded: a threshold that tolerates the 409s that repeat with churn also delays detecting a removed RBAC rule, and the frequency of those 409s is not measured [Inference]. They stay visible anyway: lasso counts every error a handler returns in `lasso_controller_total_handler_execution{has_error="true"}` [Code] harvester@e8653cce7 vendor/github.com/rancher/lasso/pkg/controller/sharedhandler.go:98-106, vendor/github.com/rancher/lasso/pkg/metrics/metrics.go:14-17,42-49,68-78. `workqueue_retries_total` does not work: `AddAfter` increments it on every call (vendor/k8s.io/client-go/util/workqueue/delaying_queue.go:255), also on the `EnqueueAfter` calls of `ConflictRecheck` and `AgentGrace`. So `vmdns_reconcile_errors_total` only rises for something that needs attention: a 422, RBAC, 5xx, 429 or timeouts.
 
