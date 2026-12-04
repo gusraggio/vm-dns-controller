@@ -25,7 +25,7 @@ Load balancers are out of scope. Name a VM-type load balancer with a `Service` a
 
 ## How it works
 
-1. Label the VM with `dns.harvesterhci.io/register: "true"`.
+1. Label the VM with `dns.harvesterhci.io/register: "true"`. The label goes on the VM itself (`metadata.labels`). In the Harvester UI, use the **Labels** tab of the VM, not **Instance Labels**, which only labels the VM template.
 2. The controller names it `<vm-name>.<namespace>.<zone>`. There is one zone per cluster, set at install time, and no per-VM override.
 3. It writes a `DNSEndpoint` named `vm-<vm-name>` in the VM's namespace, with an owner reference to the VM and the label `dns.harvesterhci.io/managed-by: vm-dns-controller`:
 
@@ -91,7 +91,7 @@ Only global unicast addresses are published. Loopback, link-local, multicast and
 - **Kube-OVN needs keep-vm-ip.** With `keep-vm-ip: false`, Kube-OVN names the IP after the virt-launcher pod, so it never matches the VM. Those NICs only get the VMI IPv4 address (with the guest agent), even though `vmdns_source_enabled{source="kubeovn"}` reads 1.
 - **Managed DHCP and the MAC format.** vm-dhcp allocates an IP for a MAC written in uppercase, with hyphens or with dots, but its server never answers that guest. The controller ignores such a network config and publishes what the guest agent reports, if any. Write MAC addresses in lowercase with `:`, or leave them empty.
 - **Overlapping VPC addresses.** Kube-OVN addresses in custom VPCs are published as they are. With overlapping CIDRs they only make sense inside their VPC.
-- **PTR records with overlapping VPC IPs.** The controller writes no PTR records. If your ExternalDNS derives them (for example with `--rfc2136-create-ptr`), two VMs in different VPCs with the same IP create conflicting PTR records in the same reverse zone. Do not include the reverse zones of VPC CIDRs in that ExternalDNS instance, or do not use `--rfc2136-create-ptr` when VPCs have overlapping CIDRs.
+- **PTR records with overlapping VPC IPs.** The controller writes no PTR records. If your ExternalDNS derives them (for example with `--create-ptr`), two VMs in different VPCs with the same IP create conflicting PTR records in the same reverse zone. Do not include the reverse zones of VPC CIDRs in that ExternalDNS instance, or do not use `--create-ptr` when VPCs have overlapping CIDRs.
 - **Name conflicts.** If another `DNSEndpoint` that carries the managed-by label already publishes the name, the controller neither takes it over nor releases a name it already holds. It emits `DNSNameConflict` and checks again after 5 minutes. If `vm-<name>` exists and the controller does not own it (created by hand, label removed, or orphaned), the controller does not touch it and emits `DNSEndpointNotOwned`.
 - **Not supported:** per-VM names or TTLs, wildcards, per-namespace zones, manual records, CNAME, TXT and SRV records, and several active replicas.
 
@@ -143,6 +143,8 @@ The controller does not check your ExternalDNS configuration. A wrong one can pu
 - Run an instance dedicated to the VM zone. `--label-filter` is one flag per instance and applies to all its sources, `Service` included. One instance with `--source=service` would stop publishing the Services that do not carry our label.
 - Set `--domain-filter=<zone>` and a `--txt-owner-id` specific to this instance. Use a different owner ID per instance and per cluster, and one zone per cluster, so that two clusters do not overwrite each other.
 - Set `--policy=sync`, so that records of deleted VMs are removed. `--policy` has no default, and with `upsert-only` old records remain.
+- With the rfc2136 provider (BIND, Active Directory), set `--rfc2136-axfr`. Without it ExternalDNS cannot list the zone, so it never updates or deletes records, whatever the policy.
+- For PTR records, set `--create-ptr`, add `PTR` to `--managed-record-types` next to `A` and `AAAA`, and add the reverse zone to `--domain-filter` and, for rfc2136, as another `--rfc2136-zone`.
 - Use ExternalDNS v0.24.0 or later, whose CRD validation the controller output is tested against. When you upgrade ExternalDNS, reapply the CRD by hand, because Helm does not upgrade CRDs.
 - Make your other instances (for example the one for load balancer Services) exclude the VM zone with `--exclude-domains=<zone>` and use another `--txt-owner-id`.
 - Set `--kube-api-qps` and `--kube-api-burst` for the number of VMs. With the client-go defaults (5 QPS, burst 10), 1,000 writes take about 200 seconds.
