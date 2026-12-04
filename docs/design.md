@@ -64,7 +64,7 @@ The document uses short codes for known gaps and topics.
 
 ### 2.3 MVP non-goals
 - LBs (2.2), including N18. Name overrides (annotation or `spec.hostname`), wildcards, per-VM TTL, per-namespace or per-network zones, per-NIC names, NIC selection.
-- Manual records, CNAME, TXT and SRV (N27). PTR: the ExternalDNS provider derives them (for example `--create-ptr`), with the limit of overlapping VPC IPs (§6.4).
+- Manual records, CNAME, TXT and SRV (N27). PTR: ExternalDNS derives them (the global `--create-ptr`), with the limit of overlapping VPC IPs (§6.4).
 - AAAA from the guest agent: SLAAC temporary addresses rotate.
 - Keeping the last IP while a running VMI reports none: it contradicts F5; it is the first option to revisit if reports arrive (§13). It would not cover a restart, whose VMI goes away.
 - Per-namespace opt-in or opt-in by default. Admission webhook or zone CRD (N6): names are confined by construction and there is nothing to admit (§7.1).
@@ -729,7 +729,7 @@ ClusterRole `harvester-vm-dns-controller`. It is justified because there are VMs
 
 Internal constants, not flags. QPS 20, Burst 40, timeout 60 s and 2 workers stay constants after the [Lab] scale run (§12), for four reasons: the limit only set the bulk-load time (writes / 20 s); steady state writes nothing; a default ExternalDNS, which writes each DNSEndpoint status at its default of 5 QPS [Code] kubernetes-sigs/external-dns@c40894ac source/crd.go:176-183, pkg/apis/externaldns/types.go:356, is slower anyway; and vm-dhcp and the load balancer use the client-go defaults, while Harvester core uses `ratelimit.None` (harvester@e8653cce7 pkg/server/types.go:108,129). Reopen only on a user-reported need, with ExternalDNS also tuned. `AgentGrace` 5 min (§10.3), `ConflictRecheck` 5 min (§7.3), the discovery poll of 60 s, the label keys and `ObjectPrefix` are also constants.
 
-There are only four user-facing values. Each has a test that proves its effect, except `debug`, which only sets the log level. The zone is mandatory and has no default: a wrong default zone would publish into someone else's DNS.
+There are five user-facing values: `zone`, `recordTTL`, `sources.staticIP`, `debug` and `service.metricsPort`. Each has a test that proves its effect, except `debug`, which only sets the log level. The zone is mandatory and has no default: a wrong default zone would publish into someone else's DNS.
 
 ### 11.3 Required ExternalDNS configuration (goes in the README; the controller does not check it)
 
@@ -822,7 +822,7 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 | 3 | 5,000 (10,000) | 266 MiB | 255 s / 99 s | 6.1 s | 0 in a repeated 600 s window; the first 300 s window had 1 delete and 1 create for a running VLAN VM with the guest agent whose guest restarted its network during an OS update (§13) | 0 |
 | 4 | 2,000 with ~10 KB objects (12,000) | 331 MiB | 97 s / 37 s | about 6 s | 0 in 120 s after the restart | 0 |
 
-"Converged after restart" counts from the pod delete command and includes about 3 s of pod termination. The times from load start match each step's writes divided by 20 (50 s, 200 s and 250 s for the first three steps) within 2 to 12 s, at about 5 ms of CPU per VM. That match is why this design reads the client rate limit (QPS 20) as the bound [Inference: QPS was not varied]. By the same arithmetic, 10,000 VMs from an empty cluster would take about 500 s [Inference]. The `has_error="true"` series never appeared at scale, so no stale-cache results were seen. Memory grows about 20 KiB per small VM over a base of about 65 MiB. Still open before preview: running VMs (each adds a VMI about the size of its VM) and repeated runs.
+"Converged after restart" counts from the pod delete command and includes about 3 s of pod termination. The times from load start match each step's writes divided by 20 (50 s, 200 s and 250 s for the first three steps) within 4 to 12 s, at about 5 ms of CPU per VM. That match is why this design reads the client rate limit (QPS 20) as the bound [Inference: QPS was not varied]. By the same arithmetic, 10,000 VMs from an empty cluster would take about 500 s [Inference]. The `has_error="true"` series never appeared at scale, so no stale-cache results were seen. Memory grows about 20 KiB per small VM over a base of about 65 MiB. Still open before preview: running VMs (each adds a VMI about the size of its VM) and repeated runs.
 
 ## 13. Risks and open questions
 
@@ -866,7 +866,7 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 | Core with its own structs (`VMFacts`, `Observation`) | A conversion layer without benefit: depguard already keeps clients out of `pkg/dns`, and the kubevirt.io/api types are data |
 | Fallback MAC from the VMI status | It skips the `harvesterhci.io/mac-address` annotation, which holds the MACs Harvester copied from the VMI status once it was Running [Code] harvester@e8653cce7 pkg/controller/master/virtualmachine/vmi_network_controller.go:20-96 and which vm-dhcp reads when the spec MAC is empty |
 | 128Mi memory limit | [Lab] Peak RSS was 168 MiB at 5,000 halted VMs and 266 MiB at 10,000 (§12) |
-| 512Mi memory limit | Below the estimate for 10,000 running VMs, 500 to 600 MiB (§3), so the controller would be OOMKilled at the stated target |
+| 512Mi memory limit | It sits inside the 500 to 600 MiB estimate for 10,000 running VMs (§3) and leaves no headroom |
 | Running the full 1k/10k test, with running VMs, before publishing the experimental release | The add-ons HEP does not require it for that stage; it stays a requirement for preview |
 | Optional ServiceMonitor | Harvester's vm-dhcp does not ship one. It can be added later, conditional on `monitoring.coreos.com/v1` existing |
 | Forcing `os.Exit(1)` before cancelling the context | It skips `ReleaseOnCancel` (leader.go:128) and the new pod waits for the Lease to expire |
