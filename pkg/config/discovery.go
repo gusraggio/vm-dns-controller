@@ -17,7 +17,7 @@ import (
 type APIs struct{ DNSEndpoint, VMNetCfg, KubeOVNIP bool }
 
 // DiscoverAPIs reports what is served. An error is transient.
-func DiscoverAPIs(ctx context.Context, dc discovery.DiscoveryInterface) (APIs, error) {
+func DiscoverAPIs(ctx context.Context, dc *discovery.DiscoveryClient) (APIs, error) {
 	var apis APIs
 	for _, r := range []struct {
 		gv, resource string
@@ -39,8 +39,9 @@ func DiscoverAPIs(ctx context.Context, dc discovery.DiscoveryInterface) (APIs, e
 // served looks up resource by exact name, so a subresource such as dnsendpoints/status does not count.
 // A group-version that does not exist and one served without the resource are both "not served".
 // It sends the GET of ServerResourcesForGroupVersion, which takes no context: with one, a SIGTERM does not wait
-// for the request timeout of an apiserver that stopped answering.
-func served(ctx context.Context, dc discovery.DiscoveryInterface, gv, resource string) (bool, error) {
+// for the request timeout of an apiserver that stopped answering. The request goes through the client's REST
+// client, which a fake DiscoveryInterface does not have, hence the concrete type.
+func served(ctx context.Context, dc *discovery.DiscoveryClient, gv, resource string) (bool, error) {
 	var list metav1.APIResourceList
 	err := dc.RESTClient().Get().AbsPath("/apis", gv).Do(ctx).Into(&list)
 	if apierrors.IsNotFound(err) {
@@ -60,7 +61,7 @@ func served(ctx context.Context, dc discovery.DiscoveryInterface, gv, resource s
 // WaitForDNSEndpoint is the startup gate: it repeats DiscoverAPIs, backing off from minDelay to maxDelay, until
 // the DNSEndpoint API is served. A discovery error never ends it; only the context does, and once it has ended
 // the gate never passes, so nothing starts on a dead context.
-func WaitForDNSEndpoint(ctx context.Context, dc discovery.DiscoveryInterface, minDelay, maxDelay time.Duration) (APIs, error) {
+func WaitForDNSEndpoint(ctx context.Context, dc *discovery.DiscoveryClient, minDelay, maxDelay time.Duration) (APIs, error) {
 	delay := minDelay
 	for {
 		apis, err := DiscoverAPIs(ctx, dc)
@@ -86,7 +87,7 @@ func WaitForDNSEndpoint(ctx context.Context, dc discovery.DiscoveryInterface, mi
 // WaitForAPIChange polls until the served set differs from initial and then returns an error, so the process
 // restarts with the right caches. A failed poll is logged and does not count as a change. It returns nil when
 // the context ends.
-func WaitForAPIChange(ctx context.Context, dc discovery.DiscoveryInterface, initial APIs, every time.Duration) error {
+func WaitForAPIChange(ctx context.Context, dc *discovery.DiscoveryClient, initial APIs, every time.Duration) error {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {

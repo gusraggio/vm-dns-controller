@@ -40,7 +40,7 @@ func apiList(gv string, resources ...string) *metav1.APIResourceList {
 // it serves, and 404 for any other. intercept, when set, sees each request first, numbered from 1, and answers it
 // instead when it returns true. dc is a real discovery client of this server.
 type fakeAPIServer struct {
-	dc discovery.DiscoveryInterface
+	dc *discovery.DiscoveryClient
 
 	mu        sync.Mutex
 	lists     map[string]*metav1.APIResourceList
