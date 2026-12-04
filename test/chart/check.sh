@@ -68,3 +68,9 @@ check "get and update only on the vm-dns-controller Lease" \
 printf 'zone: %s\nrecordTTL: 2147483647\n' "$ZONE" | helm template x "$CHART" -f - | grep -q -- '--record-ttl=2147483647$' \
   || { echo "FAIL: recordTTL 2147483647 from a values file does not render as an integer" >&2; exit 1; }
 echo "ok: recordTTL from a values file renders as an integer"
+
+POD='.[] | select(.kind == "Deployment") | .spec.template.spec'
+# Only this pod gets the API token, not every pod that uses the ServiceAccount.
+check "the ServiceAccount does not auto-mount its token" \
+  '.[] | select(.kind == "ServiceAccount") | .automountServiceAccountToken == false'
+check "the pod mounts the API token" "$POD | .automountServiceAccountToken == true"

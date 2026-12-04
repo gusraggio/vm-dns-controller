@@ -26,8 +26,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "harvester-vm-dns-controller.serviceAccountName" . }}
-      # The API token is mounted for this one container only: the pod has no sidecar.
-      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      # The ServiceAccount opts out of auto-mounting: only this pod, which has a single container, gets the token.
+      automountServiceAccountToken: true
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
