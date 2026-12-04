@@ -3,9 +3,9 @@
   "type": "object",
   "properties": {
     "zone": {
-      "description": "DNS zone of every record. Empty is accepted here so that the template can fail with a clear message.",
+      "description": "DNS zone of every record. Empty is accepted here so that the template can fail with a clear message. At most 244 characters, a trailing dot included, so that the shortest record a.b.<zone> fits in 248.",
       "type": "string",
-      "maxLength": 250,
+      "maxLength": 244,
       "pattern": "^$|^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*\\.?$"
     },
     "recordTTL": {

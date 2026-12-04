@@ -39,6 +39,11 @@ expect_fail "a zone with an underscore" --set zone=bad_zone.example.com
 expect_fail "a zone with an empty label" --set zone=a..example.com
 expect_fail "a zone with a label that starts with a hyphen" --set zone=-a.example.com
 expect_fail "a zone with a 64-character label" --set zone="$(printf 'a%.0s' $(seq 64)).com"
+# 244 leaves room for the shortest record, a.b.<zone>, within 248 characters: the longest name whose
+# ExternalDNS TXT registry record ("aaaa-" prefix) still fits in 253.
+L63=$(printf 'a%.0s' $(seq 63))
+expect_fail "a 245-character zone" --set zone="$L63.$L63.$L63.$(printf 'a%.0s' $(seq 53))"
+expect_ok "a 244-character zone" --set zone="$L63.$L63.$L63.$(printf 'a%.0s' $(seq 52))"
 expect_fail "a TTL of 0" --set zone="$ZONE" --set recordTTL=0
 expect_fail "a negative TTL" --set zone="$ZONE" --set recordTTL=-1
 expect_fail "a TTL above 2147483647" --set zone="$ZONE" --set recordTTL=2147483648
