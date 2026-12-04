@@ -176,7 +176,7 @@ Kubernetes cannot limit `create` to one name, so `create` has its own rule. Ther
 
 Helm deletes only what it installed. The `DNSEndpoint` objects stay after you disable the add-on, and ExternalDNS keeps publishing them. There are two exits.
 
-**Disconnect.** Disable the add-on and leave the objects. The records keep resolving, and nothing applies address changes or new opt-ins any more. Deleting a VM still removes its record, because the garbage collector deletes its `DNSEndpoint` through the owner reference. Deleting a VM or a namespace still completes, because the controller adds no finalizers.
+**Disconnect.** Disable the add-on and leave the objects. The records keep resolving, and nothing applies address changes or new opt-ins any more. Deleting a VM still removes its record (with `--policy=sync`), because the garbage collector deletes its `DNSEndpoint` through the owner reference. Deleting a VM or a namespace still completes, because the controller adds no finalizers.
 
 **Uninstall.** Disable the add-on and wait until its pod is gone. Then delete every managed `DNSEndpoint` and repeat until none is left. With ExternalDNS `--policy=sync`, ExternalDNS then deletes the records.
 
