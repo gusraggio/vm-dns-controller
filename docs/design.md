@@ -398,7 +398,7 @@ How it behaves on a deletion, according to the code:
 | `resolveIP` | `spec.namespace/spec.podName` if `podType == "VirtualMachine"` | Nothing: the IP is cluster-scoped (`namespace == ""`) and `metadata.name` is not parsed. With the tombstone lost, the VM finds out on its next VM or VMI event, or on resync. Kube-OVN deletes the IP of a VM with keep-vm-ip when the VM is deleted, and that deletion already enqueues the key through the VM [Inference] |
 | `resolveEndpoint` | `namespace/VMNameForObject(name)` if it has the `vm-` prefix. If it has ManagedLabel, also `VMKeyForFQDN(zone, n)` for each `n` in `FQDNsOf(obj)`: a foreign claim that appears or is deleted requeues its victim | Only `namespace/VMNameForObject(name)`. `ConflictRecheck` covers the victim of a foreign claim whose tombstone was lost (§7.3) |
 
-Each resolver does `obj.(*T)` with the two-value form, so `nil` never breaks the assertion. All three call functions in `pkg/dns` and have their table test, with object and with `nil`. An extra key that is not a VM ends in step 0 of §6.1 without writing anything.
+`resolveIP` and `resolveEndpoint` use the two-value `obj.(*T)` form, so `nil` never breaks the assertion, and `resolveByName` ignores `obj`. Each has a table test with an object and with `nil`. An extra key that is not a VM ends in step 0 of §6.1 without writing anything.
 
 ## 6. Reconciliation flow
 
