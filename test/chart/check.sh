@@ -74,3 +74,4 @@ POD='.[] | select(.kind == "Deployment") | .spec.template.spec'
 check "the ServiceAccount does not auto-mount its token" \
   '.[] | select(.kind == "ServiceAccount") | .automountServiceAccountToken == false'
 check "the pod mounts the API token" "$POD | .automountServiceAccountToken == true"
+check "a read-only root filesystem" "$POD | .containers[0].securityContext.readOnlyRootFilesystem == true"
