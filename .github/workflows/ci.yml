@@ -115,3 +115,10 @@ jobs:
         file: package/Dockerfile
         push: false
         tags: ghcr.io/gusraggio/harvester-vm-dns-controller:ci
+
+    # Outside the chart nothing sets runAsUser, so the image itself must not run as root.
+    - name: Check the image user
+      run: |
+        docker buildx build --load --build-context bin=./bin -f package/Dockerfile -t vmdns:ci .
+        user=$(docker image inspect -f '{{.Config.User}}' vmdns:ci)
+        [ "$user" = 65532:65532 ] || { echo "the image runs as '$user', not 65532:65532" >&2; exit 1; }
