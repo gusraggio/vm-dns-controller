@@ -367,6 +367,21 @@ func TestAddresses(t *testing.T) {
 			wantUnsourced: []string{"net1"},
 		},
 		{
+			name:          "VMI outside Running is ignored even with an address in its status",
+			in:            dns.Inputs{VM: newVM(nicDef{"net1", mac1}), VMI: newVMI(kubevirtv1.Scheduled, vmiIface("net1", "10.0.2.1"))},
+			wantUnsourced: []string{"net1"},
+		},
+		{
+			name:          "VMI that has Succeeded is ignored",
+			in:            dns.Inputs{VM: newVM(nicDef{"net1", mac1}), VMI: newVMI(kubevirtv1.Succeeded, vmiIface("net1", "10.0.2.1"))},
+			wantUnsourced: []string{"net1"},
+		},
+		{
+			name:          "VMI without a phase is ignored",
+			in:            dns.Inputs{VM: newVM(nicDef{"net1", mac1}), VMI: newVMI("", vmiIface("net1", "10.0.2.1"))},
+			wantUnsourced: []string{"net1"},
+		},
+		{
 			name:   "VMI phase Running with a mapped IPv4",
 			in:     dns.Inputs{VM: newVM(nicDef{"net1", mac1}), VMI: newVMI(kubevirtv1.Running, vmiIface("net1", "::ffff:10.0.2.1"))},
 			wantV4: []string{"10.0.2.1"},

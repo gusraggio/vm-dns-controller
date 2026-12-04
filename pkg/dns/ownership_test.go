@@ -34,6 +34,7 @@ func TestClassify(t *testing.T) {
 
 		{name: "UID of an earlier VM", obj: dnsEndpoint("prod", "vm-web01", managedLabels(), []metav1.OwnerReference{vmRef("web01", "old-uid")}), liveUID: uid, want: dns.Stale},
 		{name: "the VM does not exist", obj: dnsEndpoint("prod", "vm-web01", managedLabels(), []metav1.OwnerReference{vmRef("web01", uid)}), liveUID: "", want: dns.Stale},
+		{name: "the VM does not exist and the ownerRef has no UID either", obj: dnsEndpoint("prod", "vm-web01", managedLabels(), []metav1.OwnerReference{vmRef("web01", "")}), liveUID: "", want: dns.Stale},
 		{name: "stale ownerRef in v1alpha3", obj: dnsEndpoint("prod", "vm-web01", managedLabels(), []metav1.OwnerReference{controllerRef("kubevirt.io/v1alpha3", "VirtualMachine", "web01", "old-uid")}), liveUID: uid, want: dns.Stale},
 
 		{name: "label without ownerRef", obj: dnsEndpoint("prod", "vm-web01", managedLabels(), nil), liveUID: uid, want: dns.Foreign},
