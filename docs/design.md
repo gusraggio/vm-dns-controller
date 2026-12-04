@@ -263,10 +263,10 @@ type Handler struct {
 
 func Register(ctx context.Context, m *config.Management) error
 func (h *Handler) OnChange(key string, vm *kubevirtv1.VirtualMachine) (*kubevirtv1.VirtualMachine, error)
-func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine) (dns.Inputs, error) // caches only
+func (h *Handler) inputs(vm *kubevirtv1.VirtualMachine, fqdn string) (dns.Inputs, error) // caches only; fqdn is "" for an invalid name
 // apply executes res.Action. It returns an error only if it is transient; on a terminal one it adjusts State/Warning.
 // It calls metrics.Error() only on the §6.5 rows that count; stale-cache results do not count.
-func (h *Handler) apply(vm *kubevirtv1.VirtualMachine, cur *dnsv1alpha1.DNSEndpoint, res dns.Result) (dns.Result, error)
+func (h *Handler) apply(logger *logrus.Entry, cur *dnsv1alpha1.DNSEndpoint, res dns.Result) (dns.Result, error) // logger carries vm, fqdn and action
 // One resolver per related type (§5.4): with obj == nil only namespace and name arrive.
 func (h *Handler) resolveByName(namespace, name string, obj runtime.Object) ([]relatedresource.Key, error)   // VMI and vmnetcfg
 func (h *Handler) resolveIP(namespace, name string, obj runtime.Object) ([]relatedresource.Key, error)       // ips.kubeovn.io
@@ -297,16 +297,22 @@ type Management struct {
 func RESTConfig(kubeconfig string) (*rest.Config, error) // User-Agent "vm-dns-controller"; explicit QPS, Burst and Timeout
 // DiscoverAPIs calls served with dnsendpoints (externaldns.k8s.io/v1alpha1),
 // virtualmachinenetworkconfigs (network.harvesterhci.io/v1alpha1) and ips (kubeovn.io/v1). An error is transient.
-func DiscoverAPIs(dc discovery.DiscoveryInterface) (APIs, error)
-// served looks up resource by exact name in ServerResourcesForGroupVersion(gv).APIResources.
+func DiscoverAPIs(ctx context.Context, dc *discovery.DiscoveryClient) (APIs, error)
+// served looks up resource by exact name in the APIResources of GET /apis/<gv>, the request that
+// ServerResourcesForGroupVersion sends. It sends it through dc.RESTClient() with ctx, because that call takes no
+// context, and it takes the concrete type because a fake DiscoveryInterface has no REST client.
 // GV with NotFound: false. GV served without that resource: false. Any other error: transient (§5.1 step 4).
-func served(dc discovery.DiscoveryInterface, gv, resource string) (bool, error)
+func served(ctx context.Context, dc *discovery.DiscoveryClient, gv, resource string) (bool, error)
+// WaitForDNSEndpoint is the gate of §5.1 step 4: it repeats DiscoverAPIs, backing off from minDelay to maxDelay.
+func WaitForDNSEndpoint(ctx context.Context, dc *discovery.DiscoveryClient, minDelay, maxDelay time.Duration) (APIs, error)
 // WaitForAPIChange repeats DiscoverAPIs every `every` and returns an error when the result differs from initial,
-// also when a resource appears in a GV that was already served (ips in kubeovn.io/v1).
-func WaitForAPIChange(ctx context.Context, dc discovery.DiscoveryInterface, initial APIs, every time.Duration) error
+// also when a resource appears in a GV that was already served (ips in kubeovn.io/v1). It returns nil when the
+// context ends, also during a poll.
+func WaitForAPIChange(ctx context.Context, dc *discovery.DiscoveryClient, initial APIs, every time.Duration) error
 func SetupManagement(ctx context.Context, cfg *rest.Config, apis APIs, opts Options, mets *metrics.Metrics) (*Management, error)
 func (m *Management) Register(ctx context.Context, funcs []RegisterFunc) error
 func (m *Management) Start(threadiness int) error
+// NewRecorder creates its broadcaster with record.WithContext(m.ctx), so the broadcaster stops with the Management context.
 func (m *Management) NewRecorder(component, namespace, node string) record.EventRecorder // uses config.Scheme
 // config.Scheme registers kubevirt.io/v1 (besides the three mirror groups and externaldns), like vm-dhcp
 // [Code] vm-dhcp-controller@a04e7de pkg/config/context.go:36-39,136. Without kubevirt.io/v1, the recorder cannot
@@ -325,7 +331,8 @@ func New(reg prometheus.Registerer) *Metrics
 func (m *Metrics) SetSourceEnabled(enabled map[string]bool)
 func (m *Metrics) Report(key string, s dns.State, w *dns.Warning) (emit bool) // stores (State "" deletes the entry); true if w != nil and State or Warning changed
 func (m *Metrics) Forget(key string)
-func (m *Metrics) Write(verb string)   // vmdns_writes_total{verb}
+func (m *Metrics) Write(a dns.Action)  // vmdns_writes_total{verb}
+func Verb(a dns.Action) string         // verb label and log action field; None is "none"
 func (m *Metrics) Error()              // vmdns_reconcile_errors_total; only apply calls it (§6.5, Counts column)
 func (m *Metrics) Success(t time.Time) // vmdns_last_successful_reconcile_timestamp_seconds
 func NewEndpointCollector(eps ctldnsv1alpha1.DNSEndpointCache, vms ctlkubevirtv1.VirtualMachineCache) prometheus.Collector
