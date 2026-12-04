@@ -52,16 +52,18 @@ func clients(t *testing.T) *versioned.Clientset {
 	return cs
 }
 
-// newNamespace creates a namespace named name, or one with a generated name when name is empty.
-func newNamespace(t *testing.T, name string) string {
+// newNamespace creates a namespace named prefix, or "t-", plus five random characters, so a test can run again in
+// the same apiserver. The apiserver cuts a prefix to 58 characters, so a long one gives a name of 63, the most
+// a namespace can have.
+func newNamespace(t *testing.T, prefix string) string {
 	t.Helper()
 	testenv.SkipUnlessAvailable(t)
 	kube, err := kubernetes.NewForConfig(shared.Cfg)
 	require.NoError(t, err)
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	if name == "" {
-		ns.GenerateName = "t-"
+	if prefix == "" {
+		prefix = "t-"
 	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix}}
 	got, err := kube.CoreV1().Namespaces().Create(context.Background(), ns, metav1.CreateOptions{})
 	require.NoError(t, err)
 	return got.Name
