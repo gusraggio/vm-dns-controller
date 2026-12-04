@@ -11,7 +11,7 @@ import (
 
 // The ExternalDNS TXT registry names the ownership record of a name "<type>-<name>", "aaaa-" at most. When that
 // is not a valid DNS name the record has no owner, and ExternalDNS never updates or deletes it. So the VM name,
-// the first label, and the FQDN leave that room below the DNS limits of 63 and 253.
+// which is the first label, and the FQDN leave that room below the DNS limits of 63 and 253.
 const (
 	maxNameLength = 63 - len("aaaa-")
 	maxFQDNLength = 253 - len("aaaa-")
