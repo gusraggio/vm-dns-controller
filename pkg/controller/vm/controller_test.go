@@ -430,11 +430,11 @@ func TestApply_ErrorClasses(t *testing.T) {
 
 			err := x.reconcile(vm)
 
+			assert.Zero(t, x.metric("vmdns_writes_total", map[string]string{"verb": row.verb}), "no row's write succeeds")
 			if row.wantErr {
 				require.Error(t, err)
 				assert.Empty(t, x.events(), "a transient error emits no event")
 				assert.Equal(t, 1.0, x.vms(dns.Waiting), "a transient error leaves the per-key state alone")
-				assert.Zero(t, x.metric("vmdns_writes_total", map[string]string{"verb": row.verb}))
 				assert.Zero(t, x.metric("vmdns_last_successful_reconcile_timestamp_seconds", nil), "only a complete pass counts as a success")
 			} else {
 				require.NoError(t, err)
