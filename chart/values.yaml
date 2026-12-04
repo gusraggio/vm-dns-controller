@@ -19,6 +19,7 @@ debug: false
 replicaCount: 1
 
 image:
+  # CI publishes main-head from main and the git tag from v* tags, for amd64 and arm64.
   repository: ghcr.io/gusraggio/harvester-vm-dns-controller
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
