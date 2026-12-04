@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/rancher/wrangler/v3/pkg/leader"
@@ -32,8 +33,9 @@ func run(ctx context.Context, opts config.Options, tm timing) error {
 		return fmt.Errorf("--zone: %w", err)
 	}
 	opts.Zone = zone
-	if opts.RecordTTL < 1 {
-		return errors.New("--record-ttl must be at least 1")
+	// The DNSEndpoint CRD caps recordTTL at the RFC 2181 maximum: a larger value would get every write rejected.
+	if opts.RecordTTL < 1 || opts.RecordTTL > math.MaxInt32 {
+		return errors.New("--record-ttl must be between 1 and 2147483647")
 	}
 	cfg, err := config.RESTConfig(opts.Kubeconfig)
 	if err != nil {

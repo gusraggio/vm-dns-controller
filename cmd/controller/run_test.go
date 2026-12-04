@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -166,6 +168,29 @@ func namespace(t *testing.T, env *testenv.Env) string {
 	ns, err := kube.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "t-"}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	return ns.Name
+}
+
+// run checks its flags before it reads the kubeconfig, which here does not exist, so no row reaches a cluster.
+func TestRunChecksTheFlagsFirst(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "kubeconfig")
+	for _, tc := range []struct {
+		name string
+		opts config.Options
+		want string
+	}{
+		{"no zone", config.Options{RecordTTL: 300}, "--zone"},
+		{"invalid zone", config.Options{Zone: "bad_zone", RecordTTL: 300}, "--zone"},
+		{"TTL 0", config.Options{Zone: "vms.example.com"}, "--record-ttl"},
+		{"TTL above what the CRD accepts", config.Options{Zone: "vms.example.com", RecordTTL: math.MaxInt32 + 1}, "--record-ttl"},
+		{"the largest TTL the CRD accepts", config.Options{Zone: "VMS.Example.COM.", RecordTTL: math.MaxInt32}, "load the kubeconfig"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Kubeconfig = missing
+			err := run(context.Background(), tc.opts, fast)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
 // Without the DNSEndpoint API the process stays alive and not ready, and the series that exist without it say 0.
