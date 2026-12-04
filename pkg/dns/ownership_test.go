@@ -78,6 +78,8 @@ func TestFQDNsOf(t *testing.T) {
 		// Objects created before the v0.24.0 CRD pattern can hold names the planner maps onto ours.
 		{name: "fullwidth letters", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("ｗｅｂ01.prod.zone")), want: []string{"web01.prod.zone"}},
 		{name: "sharp s, transitional", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("straße.prod.zone")), want: []string{"strasse.prod.zone"}},
+		// ToASCII reports "--" in positions 3 and 4 as an invalid label; the planner still compares the mapped name.
+		{name: "invalid label is kept", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("VM--01.prod.zone.")), want: []string{"vm--01.prod.zone"}},
 		{name: "only one trailing dot is dropped", obj: dnsEndpoint("prod", "x", managedLabels(), nil, ep("web01.prod.zone..")), want: []string{"web01.prod.zone."}},
 		{
 			name: "A and AAAA with the same name",
