@@ -145,8 +145,8 @@ func (p *process) stop(t *testing.T) {
 	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
 }
 
-// client opens a connection per request: an idle keep-alive one would hold the child's stop for the whole
-// shutdown timeout.
+// client opens a connection per request. A pooled client can keep a connection that never sent a request, and
+// Shutdown leaves those open until they are 5 s old, the child's whole shutdown timeout.
 var client = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
 func (p *process) get(path string) (int, string) {

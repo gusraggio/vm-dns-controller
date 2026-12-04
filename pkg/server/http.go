@@ -43,7 +43,8 @@ func New(addr string, reg *prometheus.Registry) *Server {
 func (s *Server) SetReady() { s.ready.Store(true) }
 
 // Run serves until ctx ends, then shuts down. A connection still open at the deadline, such as a scrape in
-// flight or an idle keep-alive one, is closed: the stop was asked for, so it is not an error.
+// flight or one that has not sent a request yet (Shutdown leaves those open until they are 5 s old), is
+// closed: the stop was asked for, so it is not an error.
 func (s *Server) Run(ctx context.Context) error {
 	logrus.Infof("Starting HTTP server on %s", s.srv.Addr)
 	errCh := make(chan error, 1)
