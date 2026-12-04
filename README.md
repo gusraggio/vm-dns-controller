@@ -176,7 +176,7 @@ Kubernetes cannot limit `create` to one name, so `create` has its own rule. Ther
 
 Helm deletes only what it installed. The `DNSEndpoint` objects stay after you disable the add-on, and ExternalDNS keeps publishing them. There are two exits.
 
-**Disconnect.** Disable the add-on and leave the objects. The records keep resolving and nothing updates them. Deleting a VM or a namespace still completes, because the controller adds no finalizers.
+**Disconnect.** Disable the add-on and leave the objects. The records keep resolving, and nothing applies address changes or new opt-ins any more. Deleting a VM still removes its record, because the garbage collector deletes its `DNSEndpoint` through the owner reference. Deleting a VM or a namespace still completes, because the controller adds no finalizers.
 
 **Uninstall.** Disable the add-on and wait until its pod is gone. Then delete every managed `DNSEndpoint` and repeat until none is left. With ExternalDNS `--policy=sync`, ExternalDNS then deletes the records.
 
@@ -195,7 +195,7 @@ Deleting a VM with `--cascade=orphan` leaves its `DNSEndpoint` behind on purpose
 
 ```
 kubectl get dnsendpoints -A -l dns.harvesterhci.io/managed-by=vm-dns-controller \
-  -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name
+  -o 'custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'
 kubectl delete dnsendpoint -n <namespace> vm-<vm-name>
 ```
 
@@ -203,9 +203,9 @@ An orphan shows `<none>` in the `OWNER` column. The `VMDNSControllerUnmanagedDNS
 
 ### Leftovers of other add-ons
 
-These steps were not tested on a Harvester cluster.
+What a vm-dhcp disable leaves was observed on a Harvester test cluster. The cleanup commands below were not tested.
 
-- **After you disable vm-dhcp.** Its CRDs stay served, and its `VirtualMachineNetworkConfig` objects stay `Allocated` with nobody maintaining them. They carry a finalizer, so a delete leaves them in `Terminating`. They keep winning over the guest agent address. Once vm-dhcp is disabled, delete them: `kubectl delete virtualmachinenetworkconfigs -A --all --wait=false`, or delete the CRD.
+- **After you disable vm-dhcp.** Its CRDs stay served, and its `VirtualMachineNetworkConfig` objects stay `Allocated` with nobody maintaining them. They keep winning over the guest agent address. Once vm-dhcp is disabled, delete them: `kubectl delete virtualmachinenetworkconfigs -A --all --wait=false`. They carry a vm-dhcp finalizer that nothing removes any more, so they stay in `Terminating`. That is enough, because the controller ignores a network config that is being deleted. Do not delete the CRD: its deletion waits for those objects. Removing their finalizers by hand is an update, which the vm-dhcp validating webhook left behind (`failurePolicy: Fail`, its Service gone) is expected to reject.
 - **After you uninstall Kube-OVN.** `ips.kubeovn.io` stays served after the kubeovn-operator add-on is disabled. If Kube-OVN is gone, the remaining IPs win over the guest agent address. Delete the leftover `ips.kubeovn.io` objects or the CRD.
 
 The controller exits and restarts, which rebuilds its caches, when a source API (`virtualmachinenetworkconfigs`, `ips.kubeovn.io`) appears or disappears.
