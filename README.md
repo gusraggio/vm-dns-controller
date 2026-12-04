@@ -228,7 +228,7 @@ The controller emits Warning events on the VM, only when the VM's state changes.
 | `NoIPSource` | No NIC on a VM network, or no address source for any NIC |
 | `DNSEndpointRejected` | The API server rejected the object (HTTP 422), so the controller output and the installed CRD do not match |
 
-Details about other objects (the namespace, name and UID of the other claimant of a name) go only to the controller log at info level.
+Details about other objects (the namespace, name and UID of the other claimant of a name) go only to the controller log: at info level when the Warning event is emitted, and at debug level (`--debug`) on later passes.
 
 ### Metrics
 
