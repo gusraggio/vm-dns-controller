@@ -1,8 +1,8 @@
 # VM-DNS controller for Harvester: design
 
-Status: design, 2026-12-03. Nothing is implemented or tested.
+Status: implemented, add-on stage `experimental`, 2026-12-04. The repo implements this design, and CI runs its unit, envtest, chart and alert-rule tests. Cluster behavior was checked by hand on a test cluster ([Lab], §12).
 
-Each departure from a common controller practice carries the marker **Deviation** with its reason (summary in §14.2). Evidence: [Code] repo@commit path:lines, [Doc] URL, [Lab] measured on a single-node Harvester v1.10.0-rc4 test cluster with Managed DHCP and Kube-OVN enabled, [Inference]. Commits read: harvester/harvester@e8653cce7 (local master, 2026-12-01; vendors wrangler v3.3.5, lasso v0.2.5, kube-ovn v1.14.10 and kubevirt.io/api v1.9.0, go.mod:19,84,100,109,146) and harvester/vm-dhcp-controller@a04e7de. Other citations name their commit inline or in the section where they first appear.
+Each departure from a common controller practice carries the marker **Deviation** with its reason (summary in §14.2). Evidence: [Code] repo@commit path:lines, [Doc] URL, [Lab] measured on a single-node, nested Harvester v1.10.0-rc4 test cluster (a 16 vCPU node, 2 vCPU guests) with Managed DHCP and Kube-OVN enabled, one run unless stated, so every [Lab] timing comes from nested guests, [Inference]. Commits read: harvester/harvester@e8653cce7 (local master, 2026-12-01; vendors wrangler v3.3.5, lasso v0.2.5, kube-ovn v1.14.10 and kubevirt.io/api v1.9.0, go.mod:19,84,100,109,146) and harvester/vm-dhcp-controller@a04e7de. Other citations name their commit inline or in the section where they first appear.
 
 ## 0. Fixed decisions
 
