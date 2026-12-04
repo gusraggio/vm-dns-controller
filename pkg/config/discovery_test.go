@@ -2,24 +2,23 @@ package config
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	fakediscovery "k8s.io/client-go/discovery/fake"
-	clienttesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/reference"
 	kubevirtv1 "kubevirt.io/api/core/v1"
-
-	"github.com/gusraggio/vm-dns-controller/pkg/server"
 )
 
 const (
@@ -27,8 +26,6 @@ const (
 	netcfgGV  = "network.harvesterhci.io/v1alpha1"
 	kubeovnGV = "kubeovn.io/v1"
 )
-
-var errConnection = errors.New("dial tcp 10.43.0.1:443: connect: connection refused")
 
 func apiList(gv string, resources ...string) *metav1.APIResourceList {
 	l := &metav1.APIResourceList{GroupVersion: gv}
@@ -38,131 +35,154 @@ func apiList(gv string, resources ...string) *metav1.APIResourceList {
 	return l
 }
 
-func newDiscovery(lists ...*metav1.APIResourceList) *fakediscovery.FakeDiscovery {
-	return &fakediscovery.FakeDiscovery{Fake: &clienttesting.Fake{Resources: lists}}
+// fakeAPIServer answers GET /apis/<group-version> as the apiserver does: with the resource list of a group-version
+// it serves, and 404 for any other. intercept, when set, sees each request first, numbered from 1, and answers it
+// instead when it returns true. dc is a real discovery client of this server.
+type fakeAPIServer struct {
+	dc discovery.DiscoveryInterface
+
+	mu        sync.Mutex
+	lists     map[string]*metav1.APIResourceList
+	requests  int
+	intercept func(n int, w http.ResponseWriter, r *http.Request) bool
+}
+
+func newAPIServer(t *testing.T, lists ...*metav1.APIResourceList) *fakeAPIServer {
+	t.Helper()
+	f := &fakeAPIServer{}
+	f.serve(lists...)
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	dc, err := discovery.NewDiscoveryClientForConfig(&rest.Config{Host: srv.URL})
+	require.NoError(t, err)
+	f.dc = dc
+	return f
+}
+
+// serve replaces the served group-versions.
+func (f *fakeAPIServer) serve(lists ...*metav1.APIResourceList) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lists = map[string]*metav1.APIResourceList{}
+	for _, l := range lists {
+		f.lists[l.GroupVersion] = l
+	}
+}
+
+func (f *fakeAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.requests++
+	n, intercept := f.requests, f.intercept
+	f.mu.Unlock()
+	if intercept != nil && intercept(n, w, r) {
+		return
+	}
+	f.mu.Lock()
+	list, ok := f.lists[strings.TrimPrefix(r.URL.Path, "/apis/")]
+	f.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(list)
+}
+
+func (f *fakeAPIServer) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests
+}
+
+// fail answers as an apiserver that is restarting does.
+func fail(w http.ResponseWriter) bool {
+	http.Error(w, "etcdserver: request timed out", http.StatusInternalServerError)
+	return true
+}
+
+func failFirst(n int) func(int, http.ResponseWriter, *http.Request) bool {
+	return func(i int, w http.ResponseWriter, _ *http.Request) bool { return i <= n && fail(w) }
 }
 
 func TestServed(t *testing.T) {
 	tests := []struct {
-		name    string
-		dc      *fakediscovery.FakeDiscovery
-		want    bool
-		wantErr bool
+		name  string
+		lists []*metav1.APIResourceList
+		want  bool
 	}{
-		{"group-version not found", newDiscovery(), false, false},
-		{"group-version served without the resource", newDiscovery(apiList(kubeovnGV, "configurations")), false, false},
-		{"only a subresource", newDiscovery(apiList(kubeovnGV, "ips/status")), false, false},
-		{"resource served", newDiscovery(apiList(kubeovnGV, "configurations", "ips")), true, false},
+		{"group-version not found", nil, false},
+		{"group-version served without the resource", []*metav1.APIResourceList{apiList(kubeovnGV, "configurations")}, false},
+		{"only a subresource", []*metav1.APIResourceList{apiList(kubeovnGV, "ips/status")}, false},
+		{"resource served", []*metav1.APIResourceList{apiList(kubeovnGV, "configurations", "ips")}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := served(tt.dc, kubeovnGV, "ips")
+			got, err := served(context.Background(), newAPIServer(t, tt.lists...).dc, kubeovnGV, "ips")
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
 	}
 
 	t.Run("any other error is transient", func(t *testing.T) {
-		dc := newDiscovery()
-		dc.PrependReactor("get", "resource", func(clienttesting.Action) (bool, runtime.Object, error) {
-			return true, nil, errConnection
-		})
-		_, err := served(dc, kubeovnGV, "ips")
-		assert.ErrorIs(t, err, errConnection)
+		api := newAPIServer(t, apiList(kubeovnGV, "ips"))
+		api.intercept = failFirst(1)
+		_, err := served(context.Background(), api.dc, kubeovnGV, "ips")
+		assert.True(t, apierrors.IsInternalError(err), "%v", err)
 	})
 }
 
 func TestDiscoverAPIs(t *testing.T) {
 	t.Run("kubeovn.io/v1 served only with configurations", func(t *testing.T) {
-		dc := newDiscovery(apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations"))
+		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations"))
 
-		apis, err := DiscoverAPIs(dc)
+		apis, err := DiscoverAPIs(context.Background(), api.dc)
 
 		require.NoError(t, err)
 		assert.Equal(t, APIs{DNSEndpoint: true}, apis)
 	})
 	t.Run("everything served", func(t *testing.T) {
-		dc := newDiscovery(apiList(dnsGV, "dnsendpoints", "dnsendpoints/status"),
+		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints", "dnsendpoints/status"),
 			apiList(netcfgGV, "virtualmachinenetworkconfigs"), apiList(kubeovnGV, "configurations", "ips"))
 
-		apis, err := DiscoverAPIs(dc)
+		apis, err := DiscoverAPIs(context.Background(), api.dc)
 
 		require.NoError(t, err)
 		assert.Equal(t, APIs{DNSEndpoint: true, VMNetCfg: true, KubeOVNIP: true}, apis)
 	})
 	t.Run("an error is returned, not a partial answer", func(t *testing.T) {
-		dc := newDiscovery(apiList(dnsGV, "dnsendpoints"))
-		dc.PrependReactor("get", "resource", func(clienttesting.Action) (bool, runtime.Object, error) {
-			return true, nil, errConnection
-		})
+		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+		api.intercept = func(n int, w http.ResponseWriter, _ *http.Request) bool {
+			return n == 2 && fail(w) // the DNSEndpoint API was found first
+		}
 
-		apis, err := DiscoverAPIs(dc)
+		apis, err := DiscoverAPIs(context.Background(), api.dc)
 
-		assert.ErrorIs(t, err, errConnection)
+		assert.True(t, apierrors.IsInternalError(err), "%v", err)
 		assert.Equal(t, APIs{}, apis)
 	})
 }
 
-// The gate rides out connection errors: the process stays up, /healthz answers and /readyz stays 503 until the
-// DNSEndpoint API is served.
+// The gate rides out errors: each one ends an attempt, never the gate. The deadline turns a gate that never
+// passes into a failure instead of a hang.
 func TestWaitForDNSEndpoint_SurvivesDiscoveryErrors(t *testing.T) {
-	srv := server.New(":0", prometheus.NewRegistry())
-	status := func(path string) int {
-		rec := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		return rec.Code
-	}
+	api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+	api.intercept = failFirst(3)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 
-	dc := newDiscovery()
-	var calls int32
-	atThirdFailure, release := make(chan struct{}), make(chan struct{})
-	dc.PrependReactor("get", "resource", func(clienttesting.Action) (bool, runtime.Object, error) {
-		switch n := atomic.AddInt32(&calls, 1); {
-		case n < 3:
-			return true, nil, errConnection
-		case n == 3:
-			close(atThirdFailure)
-			<-release
-			return true, nil, errConnection
-		case n == 4: // the API appears; only this goroutine touches Resources from here on
-			dc.Resources = []*metav1.APIResourceList{apiList(dnsGV, "dnsendpoints")}
-		}
-		return false, nil, nil
-	})
+	apis, err := WaitForDNSEndpoint(ctx, api.dc, time.Millisecond, 5*time.Millisecond)
 
-	type result struct {
-		apis APIs
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		apis, err := WaitForDNSEndpoint(context.Background(), dc, time.Millisecond, 5*time.Millisecond)
-		done <- result{apis, err}
-	}()
-
-	<-atThirdFailure
-	assert.Equal(t, http.StatusOK, status("/healthz"))
-	assert.Equal(t, http.StatusServiceUnavailable, status("/readyz"))
-	select {
-	case r := <-done:
-		t.Fatalf("the gate returned while discovery was failing: %+v", r)
-	default:
-	}
-
-	close(release)
-	r := <-done
-	require.NoError(t, r.err)
-	assert.Equal(t, APIs{DNSEndpoint: true}, r.apis)
-	srv.SetReady() // what run does once the gate returns
-	assert.Equal(t, http.StatusOK, status("/readyz"))
+	require.NoError(t, err)
+	assert.Equal(t, APIs{DNSEndpoint: true}, apis)
+	assert.Equal(t, 3+3, api.requestCount(), "three failed attempts, then one that asks for the three resources")
 }
 
 func TestWaitForDNSEndpoint_EndsOnlyWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	dc := newDiscovery() // the DNSEndpoint API is never served
+	api := newAPIServer(t) // the DNSEndpoint API is never served
 	done := make(chan error, 1)
 	go func() {
-		_, err := WaitForDNSEndpoint(ctx, dc, time.Millisecond, 2*time.Millisecond)
+		_, err := WaitForDNSEndpoint(ctx, api.dc, time.Millisecond, 2*time.Millisecond)
 		done <- err
 	}()
 
@@ -175,19 +195,61 @@ func TestWaitForDNSEndpoint_EndsOnlyWithTheContext(t *testing.T) {
 	assert.ErrorIs(t, <-done, context.Canceled)
 }
 
+// A context that has ended is a shutdown, not a discovery failure: the gate does not pass and warns about nothing.
+func TestWaitForDNSEndpoint_NeverPassesOnAnEndedContext(t *testing.T) {
+	api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+	logs := logtest.NewGlobal()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	apis, err := WaitForDNSEndpoint(ctx, api.dc, time.Millisecond, time.Millisecond)
+
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, APIs{}, apis)
+	assert.Empty(t, logs.AllEntries())
+}
+
+// A SIGTERM must not wait for the request timeout of an apiserver that accepted the request and stopped answering.
+func TestWaitForDNSEndpoint_TheContextEndsAHungRequest(t *testing.T) {
+	api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+	arrived, unblock := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(unblock) }) // runs before the server closes, which waits for this handler
+	api.intercept = func(n int, _ http.ResponseWriter, r *http.Request) bool {
+		if n == 1 {
+			close(arrived)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+		return true
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := WaitForDNSEndpoint(ctx, api.dc, time.Millisecond, 2*time.Millisecond)
+		done <- err
+	}()
+
+	<-arrived
+	cancel()
+	select {
+	case err := <-done:
+		assert.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gate waited for the hung request")
+	}
+}
+
 func TestWaitForAPIChange(t *testing.T) {
 	t.Run("a failed poll is not a change and the task does not end", func(t *testing.T) {
-		dc := newDiscovery(apiList(dnsGV, "dnsendpoints"))
-		var polls int32
-		dc.PrependReactor("get", "resource", func(clienttesting.Action) (bool, runtime.Object, error) {
-			atomic.AddInt32(&polls, 1)
-			return true, nil, errConnection
-		})
+		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+		api.intercept = func(_ int, w http.ResponseWriter, _ *http.Request) bool { return fail(w) }
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- WaitForAPIChange(ctx, dc, APIs{DNSEndpoint: true}, time.Millisecond) }()
+		go func() { done <- WaitForAPIChange(ctx, api.dc, APIs{DNSEndpoint: true}, time.Millisecond) }()
 
-		require.Eventually(t, func() bool { return atomic.LoadInt32(&polls) >= 5 }, 5*time.Second, time.Millisecond)
+		require.Eventually(t, func() bool { return api.requestCount() >= 5 }, 5*time.Second, time.Millisecond)
 		select {
 		case err := <-done:
 			t.Fatalf("the task ended on a discovery error: %v", err)
@@ -198,28 +260,32 @@ func TestWaitForAPIChange(t *testing.T) {
 	})
 
 	t.Run("ips appears in a group-version that was already served", func(t *testing.T) {
-		dc := newDiscovery(apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations"))
-		initial, err := DiscoverAPIs(dc)
+		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations"))
+		initial, err := DiscoverAPIs(context.Background(), api.dc)
 		require.NoError(t, err)
 		assert.False(t, initial.KubeOVNIP)
-
-		var polls int32
-		dc.PrependReactor("get", "resource", func(clienttesting.Action) (bool, runtime.Object, error) {
-			if atomic.AddInt32(&polls, 1) == 4 { // the second poll sees ips
-				dc.Resources = []*metav1.APIResourceList{apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations", "ips")}
+		api.intercept = func(n int, _ http.ResponseWriter, _ *http.Request) bool {
+			if n == 3+4 { // the second poll sees ips
+				api.serve(apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations", "ips"))
 			}
-			return false, nil, nil
-		})
+			return false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 
-		err = WaitForAPIChange(context.Background(), dc, initial, time.Millisecond)
+		err = WaitForAPIChange(ctx, api.dc, initial, time.Millisecond)
 
-		assert.Error(t, err)
+		assert.ErrorContains(t, err, "served APIs changed")
 	})
 
 	t.Run("the DNSEndpoint API disappearing is a change", func(t *testing.T) {
-		dc := newDiscovery() // not served
-		err := WaitForAPIChange(context.Background(), dc, APIs{DNSEndpoint: true}, time.Millisecond)
-		assert.Error(t, err)
+		api := newAPIServer(t) // not served
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err := WaitForAPIChange(ctx, api.dc, APIs{DNSEndpoint: true}, time.Millisecond)
+
+		assert.ErrorContains(t, err, "served APIs changed")
 	})
 }
 

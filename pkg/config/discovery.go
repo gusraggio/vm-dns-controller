@@ -7,6 +7,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
 )
 
@@ -16,7 +17,7 @@ import (
 type APIs struct{ DNSEndpoint, VMNetCfg, KubeOVNIP bool }
 
 // DiscoverAPIs reports what is served. An error is transient.
-func DiscoverAPIs(dc discovery.DiscoveryInterface) (APIs, error) {
+func DiscoverAPIs(ctx context.Context, dc discovery.DiscoveryInterface) (APIs, error) {
 	var apis APIs
 	for _, r := range []struct {
 		gv, resource string
@@ -26,7 +27,7 @@ func DiscoverAPIs(dc discovery.DiscoveryInterface) (APIs, error) {
 		{"network.harvesterhci.io/v1alpha1", "virtualmachinenetworkconfigs", &apis.VMNetCfg},
 		{"kubeovn.io/v1", "ips", &apis.KubeOVNIP},
 	} {
-		ok, err := served(dc, r.gv, r.resource)
+		ok, err := served(ctx, dc, r.gv, r.resource)
 		if err != nil {
 			return APIs{}, fmt.Errorf("discover %s %s: %w", r.gv, r.resource, err)
 		}
@@ -37,8 +38,11 @@ func DiscoverAPIs(dc discovery.DiscoveryInterface) (APIs, error) {
 
 // served looks up resource by exact name, so a subresource such as dnsendpoints/status does not count.
 // A group-version that does not exist and one served without the resource are both "not served".
-func served(dc discovery.DiscoveryInterface, gv, resource string) (bool, error) {
-	list, err := dc.ServerResourcesForGroupVersion(gv)
+// It sends the GET of ServerResourcesForGroupVersion, which takes no context: with one, a SIGTERM does not wait
+// for the request timeout of an apiserver that stopped answering.
+func served(ctx context.Context, dc discovery.DiscoveryInterface, gv, resource string) (bool, error) {
+	var list metav1.APIResourceList
+	err := dc.RESTClient().Get().AbsPath("/apis", gv).Do(ctx).Into(&list)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -54,12 +58,15 @@ func served(dc discovery.DiscoveryInterface, gv, resource string) (bool, error) 
 }
 
 // WaitForDNSEndpoint is the startup gate: it repeats DiscoverAPIs, backing off from minDelay to maxDelay, until
-// the DNSEndpoint API is served. A discovery error never ends it; only the context does.
+// the DNSEndpoint API is served. A discovery error never ends it; only the context does, and once it has ended
+// the gate never passes, so nothing starts on a dead context.
 func WaitForDNSEndpoint(ctx context.Context, dc discovery.DiscoveryInterface, minDelay, maxDelay time.Duration) (APIs, error) {
 	delay := minDelay
 	for {
-		apis, err := DiscoverAPIs(dc)
+		apis, err := DiscoverAPIs(ctx, dc)
 		switch {
+		case ctx.Err() != nil:
+			return APIs{}, ctx.Err()
 		case err != nil:
 			logrus.WithError(err).Warnf("API discovery failed, retrying in %s", delay)
 		case !apis.DNSEndpoint:
@@ -88,7 +95,7 @@ func WaitForAPIChange(ctx context.Context, dc discovery.DiscoveryInterface, init
 			return nil
 		case <-ticker.C:
 		}
-		apis, err := DiscoverAPIs(dc)
+		apis, err := DiscoverAPIs(ctx, dc)
 		if err != nil {
 			logrus.WithError(err).Warn("API discovery failed, keeping the current set")
 			continue

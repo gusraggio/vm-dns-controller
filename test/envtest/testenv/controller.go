@@ -40,7 +40,7 @@ func (e *Env) StartController(t testing.TB, opts config.Options, before func(*ht
 	cfg.QPS, cfg.Burst = 100, 200
 	dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 	require.NoError(t, err)
-	apis, err := config.DiscoverAPIs(dc)
+	apis, err := config.DiscoverAPIs(ctx, dc)
 	require.NoError(t, err)
 
 	reg := prometheus.NewRegistry()
