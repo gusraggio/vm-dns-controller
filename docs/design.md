@@ -66,7 +66,7 @@ The document uses short codes for known gaps and topics.
 - LBs (2.2), including N18. Name overrides (annotation or `spec.hostname`), wildcards, per-VM TTL, per-namespace or per-network zones, per-NIC names, NIC selection.
 - Manual records, CNAME, TXT and SRV (N27). PTR: the ExternalDNS provider derives them (for example `--create-ptr`), with the limit of overlapping VPC IPs (§6.4).
 - AAAA from the guest agent: SLAAC temporary addresses rotate.
-- Keeping the last IP during a restart: it contradicts F5; it is the first option to revisit if reports arrive (§13).
+- Keeping the last IP while a running VMI reports none: it contradicts F5; it is the first option to revisit if reports arrive (§13). It would not cover a restart, whose VMI goes away.
 - Per-namespace opt-in or opt-in by default. Admission webhook or zone CRD (N6): names are confined by construction and there is nothing to admit (§7.1).
 - Status, conditions or annotations as an error channel; UI. Installing ExternalDNS or the CRD; a DNS server of our own; talking to DNS.
 - Learning IPs without an agent. Sharing a zone between clusters; several active replicas.
