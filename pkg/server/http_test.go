@@ -90,6 +90,7 @@ func TestRunStopsWhenTheContextEnds(t *testing.T) {
 }
 
 // A scrape that is still running when the stop's deadline passes is cut off, and the stop is still clean.
+// Shutdown alone would return at the deadline and leave the connection open until the process exits.
 func TestRunStopsCleanlyWithARequestInFlight(t *testing.T) {
 	old := shutdownTimeout
 	shutdownTimeout = 50 * time.Millisecond
@@ -104,14 +105,23 @@ func TestRunStopsCleanlyWithARequestInFlight(t *testing.T) {
 		return 0
 	}))
 	addr, cancel, done := serve(t, reg)
+	scrape := make(chan error, 1)
 	go func() {
-		if resp, err := http.Get("http://" + addr + "/metrics"); err == nil {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err == nil {
 			_ = resp.Body.Close()
 		}
+		scrape <- err
 	}()
 	<-entered
 
 	cancel()
 
 	assert.NoError(t, returns(t, done))
+	select {
+	case err := <-scrape:
+		assert.Error(t, err, "the scrape got an answer")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scrape's connection is still open after Run returned")
+	}
 }
