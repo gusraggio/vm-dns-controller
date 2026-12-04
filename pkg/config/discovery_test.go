@@ -275,6 +275,23 @@ func TestWaitForAPIChange(t *testing.T) {
 		assert.NoError(t, await(t, done))
 	})
 
+	t.Run("a stop during a poll is not a discovery failure", func(t *testing.T) {
+		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		api.intercept = func(_ int, _ http.ResponseWriter, r *http.Request) bool {
+			cancel() // the stop arrives while the poll waits for the apiserver
+			<-r.Context().Done()
+			return true
+		}
+		logs := captureLogs(t)
+
+		err := WaitForAPIChange(ctx, api.dc, APIs{DNSEndpoint: true}, time.Millisecond)
+
+		assert.NoError(t, err)
+		assert.Empty(t, logs.AllEntries())
+	})
+
 	t.Run("ips appears in a group-version that was already served", func(t *testing.T) {
 		api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"), apiList(kubeovnGV, "configurations"))
 		initial, err := DiscoverAPIs(context.Background(), api.dc)

@@ -96,6 +96,9 @@ func WaitForAPIChange(ctx context.Context, dc discovery.DiscoveryInterface, init
 		case <-ticker.C:
 		}
 		apis, err := DiscoverAPIs(ctx, dc)
+		if ctx.Err() != nil {
+			return nil // a stop cut the poll short: not a discovery failure
+		}
 		if err != nil {
 			logrus.WithError(err).Warn("API discovery failed, keeping the current set")
 			continue
