@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -38,34 +39,46 @@ const (
 // fast shortens the discovery waits, which are seconds and minutes in production.
 var fast = timing{gateMin: 20 * time.Millisecond, gateMax: 100 * time.Millisecond, apiPoll: 100 * time.Millisecond}
 
-const childEnv = "VMDNS_ENVTEST_CHILD" // set to the child's "address,kubeconfig"
+const childEnv = "VMDNS_ENVTEST_CHILD" // set to the child's config.Options, as JSON
 
 // TestMain makes this binary the controller when the parent test asks for it. Every restart in these tests is a
 // new process, as it is in the cluster: lasso keeps package-level state (the workqueue metrics provider is set
 // once, and a metrics flag is rewritten by each NewRegistry) that two runs in one process would share and race on.
 func TestMain(m *testing.M) {
-	if args, ok := os.LookupEnv(childEnv); ok {
-		addr, kubeconfig, _ := strings.Cut(args, ",")
-		opts := config.Options{
-			Zone: "vms.example.com", RecordTTL: 300, StaticIPSource: true, NoLeaderElection: true,
-			HTTPAddress: addr, Kubeconfig: kubeconfig,
-		}
-		if err := run(signals.SetupSignalContext(), opts, fast); err != nil {
-			fmt.Fprintln(os.Stderr, "run returned:", err)
-			os.Exit(1)
-		}
-		os.Exit(0)
+	if raw, ok := os.LookupEnv(childEnv); ok {
+		os.Exit(child(raw))
 	}
 	logrus.SetOutput(io.Discard)
 	os.Exit(m.Run())
 }
 
+// child runs the controller with the options of the parent. It also ends when its stdin does: the parent holds the
+// other end, which the system closes when the parent dies, even on a test timeout that runs no cleanup.
+func child(raw string) int {
+	var opts config.Options
+	if err := json.Unmarshal([]byte(raw), &opts); err != nil {
+		fmt.Fprintln(os.Stderr, "bad options:", err)
+		return 2
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		fmt.Fprintln(os.Stderr, "the parent is gone")
+		os.Exit(3)
+	}()
+	if err := run(signals.SetupSignalContext(), opts, fast); err != nil {
+		fmt.Fprintln(os.Stderr, "run returned:", err)
+		return 1
+	}
+	return 0
+}
+
 // process is one run of the controller, composed exactly as `vm-dns-controller` composes it.
 type process struct {
-	addr string
-	cmd  *exec.Cmd
-	out  *syncBuffer
-	done chan error
+	addr  string
+	cmd   *exec.Cmd
+	stdin io.Closer
+	out   *syncBuffer
+	done  chan error
 }
 
 type syncBuffer struct {
@@ -85,17 +98,34 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-func startRun(t *testing.T, env *testenv.Env) *process {
+func freeAddress(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
+	defer func() { require.NoError(t, l.Close()) }()
+	return l.Addr().String()
+}
 
-	p := &process{addr: addr, out: &syncBuffer{}, done: make(chan error, 1)}
+// childOptions are the flags of a run: the zone and TTL of the chart, the static source, no leader election, a
+// free port and a cluster-admin kubeconfig.
+func childOptions(t *testing.T, env *testenv.Env) config.Options {
+	t.Helper()
+	return config.Options{
+		Zone: "vms.example.com", RecordTTL: 300, StaticIPSource: true, NoLeaderElection: true,
+		HTTPAddress: freeAddress(t), Kubeconfig: env.Kubeconfig(t),
+	}
+}
+
+func startRun(t *testing.T, opts config.Options) *process {
+	t.Helper()
+	raw, err := json.Marshal(opts)
+	require.NoError(t, err)
+	p := &process{addr: opts.HTTPAddress, out: &syncBuffer{}, done: make(chan error, 1)}
 	p.cmd = exec.Command(os.Args[0], "-test.run=^$")
-	p.cmd.Env = append(os.Environ(), childEnv+"="+addr+","+env.Kubeconfig(t))
+	p.cmd.Env = append(os.Environ(), childEnv+"="+string(raw))
 	p.cmd.Stdout, p.cmd.Stderr = p.out, p.out
+	p.stdin, err = p.cmd.StdinPipe()
+	require.NoError(t, err)
 	require.NoError(t, p.cmd.Start())
 	go func() { p.done <- p.cmd.Wait() }()
 	t.Cleanup(func() {
@@ -114,8 +144,12 @@ func (p *process) stop(t *testing.T) {
 	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
 }
 
+// client opens a connection per request: an idle keep-alive one would hold the child's stop for the whole
+// shutdown timeout.
+var client = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
 func (p *process) get(path string) (int, string) {
-	resp, err := http.Get("http://" + p.addr + path)
+	resp, err := client.Get("http://" + p.addr + path)
 	if err != nil {
 		return 0, ""
 	}
@@ -193,12 +227,33 @@ func TestRunChecksTheFlagsFirst(t *testing.T) {
 	}
 }
 
+// A child must not outlive the test binary. When the parent dies, the system closes the parent's end of the
+// child's stdin, which is what this test does by hand, and the child exits.
+func TestTheChildEndsWithItsParent(t *testing.T) {
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	require.NoError(t, os.WriteFile(kubeconfig, []byte(`apiVersion: v1
+kind: Config
+clusters: [{name: c, cluster: {server: "http://`+freeAddress(t)+`"}}]
+contexts: [{name: c, context: {cluster: c}}]
+current-context: c
+`), 0o600))
+	p := startRun(t, config.Options{Zone: "vms.example.com", RecordTTL: 300, NoLeaderElection: true, HTTPAddress: freeAddress(t), Kubeconfig: kubeconfig})
+	require.Eventually(t, func() bool { status, _ := p.get("/healthz"); return status == http.StatusOK }, waitFor, tick,
+		"the child waits at the gate, as no apiserver answers")
+
+	require.NoError(t, p.stdin.Close())
+
+	output, err := p.exits(t)
+	assert.Error(t, err)
+	assert.Contains(t, output, "the parent is gone")
+}
+
 // Without the DNSEndpoint API the process stays alive and not ready, and the series that exist without it say 0.
 // When the API appears it becomes ready and reports which sources discovery found.
 func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 	env := testenv.StartForTest(t)
 	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD))
-	p := startRun(t, env)
+	p := startRun(t, childOptions(t, env))
 
 	require.Eventually(t, func() bool { status, _ := p.get("/healthz"); return status == http.StatusOK }, waitFor, tick)
 	require.Never(t, func() bool { status, _ := p.get("/readyz"); return status == http.StatusOK }, time.Second, tick)
@@ -232,12 +287,12 @@ func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 	assert.NoError(t, err, "a signal ends the process cleanly")
 }
 
-// The vmnetcfg CRD appears after start: the process ends with an error so that the kubelet restarts it, and the
-// next run has the cache and uses it.
+// The vmnetcfg CRD appears after start: the process exits so that the kubelet restarts it, and the next run has
+// the cache and uses it. Without leader election the exit carries the error.
 func TestVMNetCfgCRDCreatedLaterRestartsWithTheCache(t *testing.T) {
 	env := testenv.StartForTest(t)
 	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD, testenv.DNSEndpointCRD))
-	first := startRun(t, env)
+	first := startRun(t, childOptions(t, env))
 	first.waitReady(t)
 	first.waitStarted(t)
 	require.Equal(t, "0", series(t, first, `vmdns_source_enabled{source="vmnetcfg"}`))
@@ -247,7 +302,7 @@ func TestVMNetCfgCRDCreatedLaterRestartsWithTheCache(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, output, "served APIs changed")
 
-	second := startRun(t, env)
+	second := startRun(t, childOptions(t, env))
 	second.waitReady(t)
 	assert.Equal(t, "1", series(t, second, `vmdns_source_enabled{source="vmnetcfg"}`))
 
@@ -265,7 +320,7 @@ func TestVMNetCfgCRDCreatedLaterRestartsWithTheCache(t *testing.T) {
 func TestKubeOVNConfigurationsWithoutIPsThenIPsCreated(t *testing.T) {
 	env := testenv.StartForTest(t)
 	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD, testenv.DNSEndpointCRD, testenv.KubeOVNConfigCRD))
-	first := startRun(t, env)
+	first := startRun(t, childOptions(t, env))
 	first.waitReady(t)
 	first.waitStarted(t)
 	assert.Equal(t, "0", series(t, first, `vmdns_source_enabled{source="kubeovn"}`))
@@ -283,7 +338,7 @@ func TestKubeOVNConfigurationsWithoutIPsThenIPsCreated(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, output, "served APIs changed")
 
-	second := startRun(t, env)
+	second := startRun(t, childOptions(t, env))
 	second.waitReady(t)
 	assert.Equal(t, "1", series(t, second, `vmdns_source_enabled{source="kubeovn"}`))
 	_, err = cs.KubevirtV1().VirtualMachines(ns).Create(context.Background(), testenv.VM(ns, "ovn"), metav1.CreateOptions{})
