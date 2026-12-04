@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
-
 	kubevirtv1 "kubevirt.io/api/core/v1"
 )
 
