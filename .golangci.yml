@@ -17,3 +17,14 @@ linters:
               desc: pkg/dns is pure; do I/O in pkg/controller
             - pkg: github.com/sirupsen/logrus
               desc: pkg/dns is pure; return a Detail string and let the shell log it
+
+formatters:
+  enable:
+    - gci
+  settings:
+    gci:
+      # The layout of the Harvester controllers: standard library, third party, this module.
+      sections:
+        - standard
+        - default
+        - prefix(github.com/gusraggio/vm-dns-controller)
