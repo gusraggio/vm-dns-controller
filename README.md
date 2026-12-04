@@ -368,11 +368,15 @@ The Makefile runs everything in containers, as in vm-dhcp-controller. You need D
 
 ```
 make validate      # golangci-lint, including the depguard rule that keeps pkg/dns pure
+make validate-ci   # go generate and go mod tidy must leave the tracked files unchanged
 make test          # go test ./...
 make test-envtest  # tests against a real kube-apiserver
 make build         # binaries for amd64 and arm64 into bin/
-make package       # container image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head
+make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head for the host architecture
+make ci            # validate, validate-ci, build and test
 ```
+
+Regenerate the code with Go 1.26, for example `GOTOOLCHAIN=go1.26.4 go generate`, then run `go mod tidy`. A newer Go deletes most of the generated code without an error. `make validate-ci` runs both in the builder image and fails if they change a tracked file.
 
 To run the controller from your host against the cluster in your kubeconfig:
 
@@ -383,12 +387,12 @@ make run-controller ARGS="--zone=vms.dc1.example.com --no-leader-election"
 Check the chart and the alert rules:
 
 ```
-helm lint chart --set zone=vms.dc1.example.com
 helm template chart --namespace harvester-system --set zone=vms.dc1.example.com
-test/promtool/run.sh
+test/chart/check.sh   # helm lint, schema rejections and checks of the render; needs helm, yq and jq, no cluster
+test/promtool/run.sh  # the README rule block must equal test/promtool/rules.yaml; runs promtool test rules
 ```
 
-The Helm chart in `chart/` is the development copy.
+The Helm chart in `chart/` is the development copy. The Go module path is `github.com/gusraggio/vm-dns-controller`.
 
 The design, with its reasoning and open questions, is in [docs/design.md](docs/design.md).
 
