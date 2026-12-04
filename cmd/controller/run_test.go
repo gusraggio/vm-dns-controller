@@ -287,6 +287,25 @@ func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 	assert.NoError(t, err, "a signal ends the process cleanly")
 }
 
+// A SIGTERM while Start waits for the first cache sync is a normal stop: exit 0, not a fatal log, which in the
+// leader would also skip the Lease release. This user may discover the APIs but not list them, so the sync never
+// ends.
+func TestASignalDuringTheFirstSyncStopsCleanly(t *testing.T) {
+	env := testenv.StartForTest(t)
+	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD, testenv.DNSEndpointCRD))
+	opts := childOptions(t, env)
+	opts.Kubeconfig = env.DiscoveryOnlyKubeconfig(t)
+	p := startRun(t, opts)
+	p.waitReady(t)
+	require.Never(t, func() bool { return strings.Contains(p.metrics(), "vmdns_dnsendpoints") }, time.Second, tick,
+		"Start returned, so the caches synced")
+
+	p.stop(t)
+
+	_, err := p.exits(t)
+	assert.NoError(t, err)
+}
+
 // The vmnetcfg CRD appears after start: the process exits so that the kubelet restarts it, and the next run has
 // the cache and uses it. Without leader election the exit carries the error.
 func TestVMNetCfgCRDCreatedLaterRestartsWithTheCache(t *testing.T) {

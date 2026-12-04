@@ -76,6 +76,10 @@ func run(ctx context.Context, opts config.Options, tm timing) error {
 				logrus.Fatalf("register the controllers: %v", err)
 			}
 			if err := m.Start(threadiness); err != nil {
+				if ctx.Err() != nil {
+					// Stopped during the first sync: a normal exit, and a fatal one would skip the Lease release.
+					return
+				}
 				logrus.Fatalf("start the controllers: %v", err)
 			}
 			// The caches are the ones Register created: they are shared, so asking again after Start adds no informer.

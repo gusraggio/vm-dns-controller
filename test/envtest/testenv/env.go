@@ -85,7 +85,18 @@ func (e *Env) InstallCRDs(names ...string) error {
 // Kubeconfig writes a cluster-admin kubeconfig and returns its path.
 func (e *Env) Kubeconfig(t testing.TB) string {
 	t.Helper()
-	u, err := e.env.AddUser(envtest.User{Name: "vm-dns-test", Groups: []string{"system:masters"}}, nil)
+	return e.kubeconfig(t, envtest.User{Name: "vm-dns-test", Groups: []string{"system:masters"}})
+}
+
+// DiscoveryOnlyKubeconfig writes the kubeconfig of a user that RBAC lets discover the APIs and nothing more.
+func (e *Env) DiscoveryOnlyKubeconfig(t testing.TB) string {
+	t.Helper()
+	return e.kubeconfig(t, envtest.User{Name: "vm-dns-nobody"})
+}
+
+func (e *Env) kubeconfig(t testing.TB, user envtest.User) string {
+	t.Helper()
+	u, err := e.env.AddUser(user, nil)
 	require.NoError(t, err)
 	raw, err := u.KubeConfig()
 	require.NoError(t, err)
