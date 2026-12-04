@@ -513,7 +513,11 @@ func captureLogs(t *testing.T) *logtest.Hook {
 	t.Helper()
 	level := logrus.GetLevel()
 	logrus.SetLevel(logrus.DebugLevel)
-	t.Cleanup(func() { logrus.SetLevel(level) })
+	hooks := logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+	t.Cleanup(func() {
+		logrus.SetLevel(level)
+		logrus.StandardLogger().ReplaceHooks(hooks)
+	})
 	return logtest.NewGlobal()
 }
 

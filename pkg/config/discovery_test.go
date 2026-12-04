@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,6 +103,14 @@ func fail(w http.ResponseWriter) bool {
 
 func failFirst(n int) func(int, http.ResponseWriter, *http.Request) bool {
 	return func(i int, w http.ResponseWriter, _ *http.Request) bool { return i <= n && fail(w) }
+}
+
+// captureLogs records what the test logs from here on.
+func captureLogs(t *testing.T) *logtest.Hook {
+	t.Helper()
+	hooks := logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+	t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(hooks) })
+	return logtest.NewGlobal()
 }
 
 func TestServed(t *testing.T) {
@@ -198,7 +207,7 @@ func TestWaitForDNSEndpoint_EndsOnlyWithTheContext(t *testing.T) {
 // A context that has ended is a shutdown, not a discovery failure: the gate does not pass and warns about nothing.
 func TestWaitForDNSEndpoint_NeverPassesOnAnEndedContext(t *testing.T) {
 	api := newAPIServer(t, apiList(dnsGV, "dnsendpoints"))
-	logs := logtest.NewGlobal()
+	logs := captureLogs(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
