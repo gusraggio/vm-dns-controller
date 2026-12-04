@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -32,7 +33,7 @@ func NormalizeZone(zone string) (string, error) {
 	}
 	z := strings.TrimSuffix(strings.ToLower(zone), ".")
 	if z == "" {
-		return "", fmt.Errorf("zone must not be empty")
+		return "", errors.New("zone must not be empty")
 	}
 	// Leave room for the shortest record, "a.b.<zone>"; a longer zone would make every VM invalid_name.
 	if len(z) > maxZoneLength {
