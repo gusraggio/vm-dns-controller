@@ -8,7 +8,7 @@ cd $(dirname $0)/..
 echo "Packaging controller..."
 
 # Build container images
-IMAGE=${REPO}/vm-dns-controller:${TAG}
+IMAGE=${REPO}/harvester-vm-dns-controller:${TAG}
 DOCKERFILE=package/Dockerfile
 
 # bin/ is excluded from the main build context by .dockerignore; pass it as a
