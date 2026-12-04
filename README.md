@@ -21,7 +21,7 @@ The controller does not run a DNS server and never talks to one. It runs as the 
 
 The add-on is `experimental` and disabled by default. Experimental means roughly implemented end to end, without sufficient test coverage. Moving to `preview` requires end-to-end tests on a Harvester cluster and a scale test with 1,000 and 10,000 running VMs.
 
-The repo tests the controller with unit tests, envtest tests against a real kube-apiserver, and checks of the chart and the alert rules. The behavior on a real cluster was checked by hand on a Harvester v1.10.0-rc4 test cluster. CI has no cluster test suite.
+The repo tests the controller with unit tests, envtest tests against a real kube-apiserver, and checks of the chart and the alert rules. The behavior on a real cluster was checked by hand, once, on a Harvester v1.10.0-rc4 test cluster with an earlier commit (see [docs/design.md](docs/design.md) §12). CI has no cluster test suite.
 
 The chart requests 128Mi of memory and limits it to 768Mi, with no CPU limit. The controller caches every VM and VM instance in the cluster, opted in or not, and also the network configs, the Kube-OVN IPs and every `DNSEndpoint`. On the test cluster, peak memory (RSS) with halted VMs was 87 MiB at 1,000 VMs and 266 MiB at 10,000. A running VM adds a VM instance about the size of the VM. That cost is estimated, not measured: about 50 KiB per running VM, or 500 to 600 MiB at 10,000.
 
