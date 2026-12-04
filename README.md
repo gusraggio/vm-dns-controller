@@ -23,6 +23,8 @@ The add-on is `experimental` and disabled by default. Experimental means roughly
 
 The repo tests the controller with unit tests, envtest tests against a real kube-apiserver, and checks of the chart and the alert rules. The behavior on a real cluster was checked by hand, once, on a Harvester v1.10.0-rc4 test cluster with an earlier commit. A later smoke test there rechecked only the pod security settings, the memory limit, the Lease rule, the name length limits and the network join (see [docs/design.md](docs/design.md) §12). No automated test runs the controller under the chart RBAC, and CI has no cluster test suite.
 
+CI publishes the controller image `ghcr.io/gusraggio/harvester-vm-dns-controller` (see [Install and configure](#install-and-configure)). The add-on and the chart are not published in any chart repository.
+
 The chart requests 128Mi of memory and limits it to 768Mi, with no CPU limit. The controller caches every VM and VM instance in the cluster, opted in or not, and also the network configs, the Kube-OVN IPs and every `DNSEndpoint`. On the test cluster, peak memory (RSS) with halted VMs was 87 MiB at 1,000 VMs and 266 MiB at 10,000. A running VM adds a VM instance about the size of the VM. That cost is estimated, not measured: about 50 KiB per running VM, or 500 to 600 MiB at 10,000.
 
 Load balancers are out of scope. Name a VM-type load balancer with a `Service` and ExternalDNS `--source=service`. A guest cluster names its own load balancers with its own ExternalDNS.
@@ -111,7 +113,17 @@ kubectl -n harvester-system patch addon harvester-vm-dns-controller --type merge
   -p '{"spec":{"enabled":true,"valuesContent":"zone: vms.dc1.example.com"}}'
 ```
 
-To install the chart directly, build and push an image first. The default image `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head` is not published: the CI of this repo builds the image but does not push it. `make package` builds the image for the host architecture and prints the tag it gives it (`<branch>-head`, or the git tag on a clean tagged commit).
+To install the chart directly:
+
+```
+helm upgrade --install harvester-vm-dns-controller ./chart \
+  --namespace harvester-system --create-namespace \
+  --set zone=vms.dc1.example.com
+```
+
+The default image is `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head`, for amd64 and arm64. CI publishes it after every job passes: `main-head` from each push to `main`, and a tag of the same name from each `v*` git tag. Pull requests never publish. Set `image.tag` to a git tag to pin a release.
+
+To run your own build, `make package` builds the image for the host architecture and prints the tag to push: `<branch>-head`, with any `/` in the branch name replaced by `-`, or the git tag on a clean tagged commit. Push it and point the chart at it:
 
 ```
 REPO=registry.example.com/me make package
@@ -131,7 +143,7 @@ The controller starts without the ExternalDNS `DNSEndpoint` CRD but reports not 
 | `recordTTL` | `--record-ttl` | `300` | `recordTTL` in seconds of every endpoint, 1 to 2147483647 |
 | `sources.staticIP` | `--static-ip-source` | `false` | Also read the `static-ip.harvesterhci.io/<nic>` annotations |
 | `debug` | `--debug` | `false` | Debug log level |
-| `image.repository`, `image.tag` | | `ghcr.io/gusraggio/harvester-vm-dns-controller`, `main-head` | Controller image, not published yet (see above). The tag defaults to the chart `appVersion` when empty |
+| `image.repository`, `image.tag` | | `ghcr.io/gusraggio/harvester-vm-dns-controller`, `main-head` | Controller image (see above). The tag defaults to the chart `appVersion` when empty |
 | `resources`, `nodeSelector`, `tolerations`, `affinity` | | requests `10m` CPU and `128Mi` memory, a `768Mi` memory limit and no CPU limit | Standard pod settings |
 | `service.metricsPort` | `--http-address` | `8080` | Port of `/healthz`, `/readyz` and `/metrics` |
 
@@ -372,9 +384,11 @@ make validate-ci   # go generate and go mod tidy must leave the tracked files un
 make test          # go test ./...
 make test-envtest  # tests against a real kube-apiserver
 make build         # binaries for amd64 and arm64 into bin/
-make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head (or the git tag) for the host architecture
+make package       # image ghcr.io/gusraggio/harvester-vm-dns-controller:<branch>-head (or the git tag) for the host architecture; REPO sets the registry
 make ci            # validate, validate-ci, build and test
 ```
+
+The image, `package/Dockerfile`, copies the static binary from `bin/` onto `registry.suse.com/bci/bci-busybox:16.1` and runs it as user 65532. It has no `RUN` step, so `docker buildx build --platform linux/amd64,linux/arm64` needs no emulation.
 
 Regenerate the code with Go 1.26, for example `GOTOOLCHAIN=go1.26.4 go generate`, then run `go mod tidy`. A newer Go deletes most of the generated code without an error. `make validate-ci` runs both in the builder image and fails if they change a tracked file.
 
