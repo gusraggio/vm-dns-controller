@@ -80,7 +80,8 @@ jobs:
       with:
         version: v3.19.0
 
-    # helm lint and template with a zone, schema rejections, and no write verbs on the source APIs.
+    # helm lint, schema rejections and checks of the render (RBAC, token, security context, resources).
+    # yq and jq come with the runner image.
     - name: Check the chart
       run: test/chart/check.sh
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Checks the chart: lint, render, schema rejections, and no write verbs on the source APIs.
+# Checks the chart: lint, schema rejections, and the RBAC, token, security context and resources of the render.
 # Needs helm, yq (mikefarah v4) and jq. It needs no cluster.
 set -euo pipefail
 
