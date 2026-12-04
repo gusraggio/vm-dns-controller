@@ -21,7 +21,7 @@ Two more decisions are also treated as fixed: wrangler v3 + lasso, and the name 
 
 1. One controller with wrangler v3 and lasso, and a single queue keyed by the VirtualMachine `ns/name`. Events from VMI, vmnetcfg, `ips.kubeovn.io` and DNSEndpoint only enqueue VM keys.
 2. To opt in, the VM carries the label `dns.harvesterhci.io/register: "true"` in its metadata.
-3. Each VM has exactly one name, `<metadata.name>.<namespace>.<zone>`, with one zone per cluster. If the VM name is not a DNS-1123 label, it is rejected with a Warning instead of being sanitized. There are no overrides.
+3. Each VM has exactly one name, `<metadata.name>.<namespace>.<zone>`, with one zone per cluster. If the VM name is not a DNS-1123 label of at most 58 characters, it is rejected with a Warning instead of being sanitized. There are no overrides.
 4. That mapping is injective: two of our objects never claim the same FQDN. So the design needs no claims index, no total order, no moderate-delay waits and no fan-out. Only conflicts with foreign objects remain, and their rule is "never take, never release". Two scheduled waits remain: `ConflictRecheck` for a foreign claim and `AgentGrace` for N17 (§7.3).
 5. The output is a DNSEndpoint `vm-<name>` in the VM's namespace. It carries the label `dns.harvesterhci.io/managed-by=vm-dns-controller` and a controller ownerRef to the VM. It has only A and AAAA records. The controller never writes status.
 6. IPs are taken per Multus NIC, with this precedence: vmnetcfg, then `ips.kubeovn.io`, then the VMI (IPv4 only), and last the `static-ip` annotation (off by default).
@@ -194,8 +194,12 @@ type Result struct {
 
 func Decide(cfg Config, in Inputs) Result // the single decision point
 func OptedIn(vm *kubevirtv1.VirtualMachine) bool
-func FQDN(cfg Config, vm *kubevirtv1.VirtualMachine) (string, error) // error if the name is not a DNS-1123 label or the FQDN exceeds 253
-func VMKeyForFQDN(zone, fqdn string) (namespace, name string, ok bool) // inverse of FQDN
+// FQDN fails if the name is not a DNS-1123 label or is longer than 58, if the FQDN exceeds 248, or if the planner
+// IDNA profile maps the FQDN to another string (an xn-- label that is not valid IDNA), so that every FQDN equals what
+// FQDNsOf returns for it. 58 and 248 leave room for the TXT registry prefix "aaaa-" [Code] kubernetes-sigs/external-dns@c40894ac
+// registry/mapper/mapper.go:95-117, registry/txt/registry.go:344-366.
+func FQDN(cfg Config, vm *kubevirtv1.VirtualMachine) (string, error)
+func VMKeyForFQDN(zone, fqdn string) (namespace, name string, ok bool) // inverse of FQDN on FQDNsOf output; no IDNA check
 func ObjectName(vmName string) string
 func VMNameForObject(objectName string) (vmName string, ok bool)
 func Classify(obj *dnsv1alpha1.DNSEndpoint, vmName string, liveUID types.UID) Ownership // liveUID "" = the VM does not exist
@@ -203,7 +207,7 @@ func Addresses(cfg Config, in Inputs) (v4, v6 []netip.Addr, unsourced []string)
 func Endpoints(fqdn string, ttl int64, v4, v6 []netip.Addr) []*dnsv1alpha1.Endpoint // A then AAAA, sorted targets, explicit TTL; nil without addresses
 func FQDNsOf(obj *dnsv1alpha1.DNSEndpoint) []string // canonical dnsNames (TrimSpace, lowercase, without one trailing dot) if it has ManagedLabel; nil otherwise
 func CanonicalMAC(s string) (string, bool)          // net.ParseMAC(s).String(): lowercase with ':'; false if it does not parse
-func NormalizeZone(zone string) (string, error)
+func NormalizeZone(zone string) (string, error)      // lowercase, one trailing dot dropped; ASCII labels, at most 244, IDNA-stable
 ```
 
 **Why `FQDNsOf` canonicalizes.** The CRD accepts a `dnsName` with a trailing dot (pattern ending in `\.?$`, up to 254 characters with the dot) [Code] kubernetes-sigs/external-dns@c40894ac config/crd/standard/dnsendpoints.externaldns.k8s.io.yaml:51-59. The ExternalDNS planner compares names after `TrimSpace`, `ToASCII` with `MapForLookup` (lowercases) and appending the trailing dot (plan/plan.go:139-141, internal/idna/idna.go:26-45). For ExternalDNS, `web01.prod.zone.` and `web01.prod.zone` are the same name; without canonicalizing, the `byFQDN` index would store them under different keys, `Claimants` would be empty and the planner would pick one without notice (plan/conflict.go:39-56). `FQDNsOf` does the same except `ToASCII`: the v0.24.0 CRD pattern already rejects everything that is not ASCII. `TrimSpace` stays because objects created before v0.24.0 did not go through that validation.
@@ -579,7 +583,7 @@ A single object kind, always in the VM's namespace:
 apiVersion: externaldns.k8s.io/v1alpha1
 kind: DNSEndpoint
 metadata:
-  name: vm-web01                  # ObjectPrefix + VM name (≤ 66 characters, because the name is a DNS label)
+  name: vm-web01                  # ObjectPrefix + VM name (≤ 61 characters, because a published VM name is at most 58)
   namespace: prod                 # the VM's: a cross-namespace ownerRef counts as absent
   labels:
     dns.harvesterhci.io/managed-by: vm-dns-controller   # ExternalDNS --label-filter; cleanup selector
@@ -610,7 +614,7 @@ Warning only, on the VM, with fixed CamelCase reasons and no Normal events. Each
 
 | Reason | When | Message (never names another namespace or another object) |
 |---|---|---|
-| `DNSNameInvalid` | The VM name is not a DNS label, or the FQDN exceeds 253 | Which rule failed |
+| `DNSNameInvalid` | The VM name is not a DNS label or is longer than 58, the FQDN exceeds 248, or the planner IDNA profile would rewrite the FQDN (an `xn--` label that is not valid IDNA) | Which rule failed |
 | `DNSEndpointNotOwned` | `vm-<name>` exists and is not ours (C1) | "DNSEndpoint vm-<name> exists and is not managed by vm-dns-controller" |
 | `DNSNameConflict` | Another DNSEndpoint with our label publishes the FQDN (C3) | "<fqdn> is also published by another DNSEndpoint; kept" or "…; not published" |
 | `NoIPSource` | §10.3 rule | The NICs without a source and which source would provide one |
@@ -722,6 +726,7 @@ There are only four user-facing values. Each documented flag has a test that pro
 - With the rfc2136 provider (BIND, AD), `--rfc2136-axfr`. Without it ExternalDNS cannot list the zone and never updates or deletes, whatever the policy [Code] kubernetes-sigs/external-dns@c40894ac provider/rfc2136/rfc2136.go:138-141; [Lab] confirmed with BIND.
 - PTR records, if wanted: the global `--create-ptr` (there is no rfc2136-specific flag in v0.24.0, pkg/apis/externaldns/types.go:598), `PTR` in `--managed-record-types` next to `A` and `AAAA`, and the reverse zone in `--domain-filter` and, for rfc2136, as another `--rfc2136-zone` [Lab].
 - ExternalDNS v0.24.0 or later, which ships the CRD validation the output is tested against. When upgrading ExternalDNS, the CRD is reapplied by hand because Helm does not upgrade CRDs.
+- `--txt-prefix` and `--txt-suffix` unset. `AffixNameMapper.ToTXTName` writes the affix around the first label [Code] kubernetes-sigs/external-dns@c40894ac registry/mapper/mapper.go:95-117, and the 58/248/244 limits leave room only for the default `<type>-` prefix. With an affix, the TXT name of the longest names is dropped (registry/txt/registry.go:344-366) or too long for DNS, and those records have no owner.
 - The other instances (for example, the one from KB #124 for LB Services) exclude the VM zone (`--exclude-domains=<zone>`) and use another `--txt-owner-id`.
 - `--kube-api-qps` and `--kube-api-burst` sized for the number of VMs. With the client-go defaults (5 QPS, burst 10), 1,000 writes take about 200 s.
 
@@ -802,7 +807,7 @@ The client rate limit (QPS 20) bounds convergence: it matched writes divided by 
 | Topic | Why it matters | How it closes |
 |---|---|---|
 | N17: VLAN without IPAM or agent | Those VMs are not registered. It is the main limit of the add-on | The README states it. Open question: whether `static-ip.harvesterhci.io/<nic>` is a valid source on VLAN without Managed DHCP. Until that is settled, source 4 stays off by default |
-| Rejecting VM names that are not DNS labels | VMs with dots or with names longer than 63 characters get no record. How many there are is not verified | Measure on real clusters. If it bothers users, sanitize with a winner per namespace (the claimants and a total order go into `Decide`, and the shell does not change) |
+| Rejecting VM names that are not DNS labels | VMs with dots or with names longer than 58 characters get no record. How many there are is not verified | Measure on real clusters. If it bothers users, sanitize with a winner per namespace (the claimants and a total order go into `Decide`, and the shell does not change) |
 | Name overrides (annotation or `spec.hostname`) | They reintroduce collisions between VMs and, with them, the claims machinery, including the loser that waits forever | Possible stage 2, only on a user request: the claimants and a total order go into `Decide`, and the shell does not change |
 | IP gap on restarts with the VMI as the only source | NXDOMAIN during boot with `--policy=sync` | Measure with the e2e. If it hurts, a "hold" rule: while the VMI exists without an IP, keep the targets of our DNSEndpoint. It needs no memory, but contradicts F5 |
 | Shape of `ips.kubeovn.io` for secondary NICs | In v1.14.10, `IPSpec` also has `AttachIPs` and `AttachMacs` [Code] harvester@e8653cce7 vendor/github.com/kubeovn/kube-ovn/pkg/apis/kubeovn/v1/ip.go:35,37. If a NIC appears there and not as its own IP, the join by `spec.macAddress` does not find it [Inference] | [Lab] On v1.10.0-rc4, with Kube-OVN as a secondary CNI, each NIC of a two-NIC VM is its own IP object whose `spec.macAddress` equals the VM spec MAC, and `attachIps`/`attachMacs` are empty. Still open: Kube-OVN as the primary CNI, and `enableKeepVMIP=false` |
