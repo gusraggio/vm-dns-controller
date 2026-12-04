@@ -18,7 +18,7 @@ import (
 	"github.com/gusraggio/vm-dns-controller/pkg/server"
 )
 
-// Not exposed as flags until the 1k/10k test measures them.
+// Not a flag: at 1k to 10k VMs two workers kept up with the client limit of 20 QPS, which set the pace.
 const threadiness = 2
 
 // timing holds the waits that the envtest suite shortens.

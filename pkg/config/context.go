@@ -32,7 +32,8 @@ import (
 const (
 	userAgent = "vm-dns-controller"
 
-	// Not exposed as flags until the 1k/10k test measures them.
+	// Not flags. At 1k to 10k VMs the QPS only set how long a bulk load took (writes / 20 seconds), and a default
+	// ExternalDNS, at 5 QPS, takes longer than that to publish. The timeout covers one List page.
 	restQPS     = 20
 	restBurst   = 40
 	restTimeout = 60 * time.Second

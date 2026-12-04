@@ -29,7 +29,6 @@ const (
 	indexIPByVM         = "vmdns.kubeovn.ip.byVM"
 	indexEndpointByFQDN = "vmdns.dnsendpoint.byFQDN"
 
-	// Not exposed as flags until the 1k/10k test measures them.
 	agentGrace      = 5 * time.Minute
 	conflictRecheck = 5 * time.Minute
 )
