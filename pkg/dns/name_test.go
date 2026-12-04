@@ -99,6 +99,11 @@ func TestFQDN(t *testing.T) {
 		{name: "uppercase", vmName: "Web01", ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
 		{name: "leading hyphen", vmName: "-web", ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
 		{name: "empty", vmName: "", ns: "prod", zone: zone, wantErr: "not a DNS-1123 label"},
+		// A DNS-1123 label, but not valid IDNA: the planner would compare it as U+FFFD, not as our name.
+		{name: "xn-- label that is not valid IDNA", vmName: "xn--h09b", ns: "prod", zone: zone, wantErr: "not a valid IDNA name"},
+		{name: "xn-- label that is valid IDNA", vmName: "xn--mnchen-3ya", ns: "prod", zone: zone, want: "xn--mnchen-3ya.prod.vms.example.com"},
+		// ToASCII reports "--" in positions 3 and 4 as an error, but returns the name unchanged.
+		{name: "double hyphen", vmName: "vm--01", ns: "prod", zone: zone, want: "vm--01.prod.vms.example.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

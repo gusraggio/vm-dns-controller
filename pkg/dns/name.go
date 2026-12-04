@@ -58,6 +58,10 @@ func FQDN(cfg Config, vm *kubevirtv1.VirtualMachine) (string, error) {
 	if len(fqdn) > maxFQDNLength {
 		return "", fmt.Errorf("FQDN %q is %d characters long, the limit is %d", fqdn, len(fqdn), maxFQDNLength)
 	}
+	// The planner decodes an xn-- label that is not valid IDNA into other text, which FQDNsOf would not match.
+	if n, _ := plannerIDNA.ToASCII(fqdn); n != fqdn {
+		return "", fmt.Errorf("FQDN %q is not a valid IDNA name: ExternalDNS would read it as %q", fqdn, n)
+	}
 	return fqdn, nil
 }
 
