@@ -408,6 +408,26 @@ func TestWithLeaderElectionAnAPIChangeReleasesTheLease(t *testing.T) {
 	assert.Empty(t, leaseHolder(t, env), "the Lease was not released")
 }
 
+// An HTTP address that cannot be bound ends the process with the error, with or without leader election.
+func TestAnAddressInUseEndsTheProcessWithTheError(t *testing.T) {
+	env := testenv.StartForTest(t)
+	require.NoError(t, env.InstallCRDs(testenv.VMCRD, testenv.VMICRD, testenv.DNSEndpointCRD))
+	for _, noLeaderElection := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no-leader-election=%t", noLeaderElection), func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = l.Close() })
+			opts := childOptions(t, env)
+			opts.HTTPAddress, opts.NoLeaderElection = l.Addr().String(), noLeaderElection
+
+			output, err := startRun(t, opts).exits(t)
+
+			assert.Error(t, err)
+			assert.Contains(t, output, "address already in use")
+		})
+	}
+}
+
 func requirePublished(t *testing.T, cs *versioned.Clientset, ns, vm, ip string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
