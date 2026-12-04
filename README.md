@@ -102,26 +102,25 @@ Only global unicast addresses are published. Loopback, link-local, multicast and
 
 ## Install and configure
 
-Enable the `harvester-vm-dns-controller` add-on with a zone. The zone is required and has no default, so the install fails with "zone is required" without one.
+The chart is not published in any chart repository, so install it directly (below). `addons/standalone/harvester-vm-dns-controller/` holds an add-on definition in the format of the Harvester standalone add-ons; it works only where its chart repository serves the chart.
 
-```yaml
-apiVersion: harvesterhci.io/v1beta1
-kind: Addon
-metadata:
-  name: harvester-vm-dns-controller
-  namespace: harvester-system
-spec:
-  enabled: true
-  valuesContent: |
-    zone: vms.dc1.example.com
-```
-
-To install the chart directly:
+With the add-on, set the zone in `valuesContent` when you enable it. The zone is required and has no default, so the install fails with "zone is required" without one.
 
 ```
+kubectl -n harvester-system patch addon harvester-vm-dns-controller --type merge \
+  -p '{"spec":{"enabled":true,"valuesContent":"zone: vms.dc1.example.com"}}'
+```
+
+To install the chart directly, build and push an image first. The default image `ghcr.io/gusraggio/harvester-vm-dns-controller:main-head` is not published: the CI of this repo builds the image but does not push it. `make package` builds the image for the host architecture and prints the tag it gives it (`<branch>-head`).
+
+```
+REPO=registry.example.com/me make package
+docker push registry.example.com/me/harvester-vm-dns-controller:<branch>-head
 helm upgrade --install harvester-vm-dns-controller ./chart \
   --namespace harvester-system --create-namespace \
-  --set zone=vms.dc1.example.com
+  --set zone=vms.dc1.example.com \
+  --set image.repository=registry.example.com/me/harvester-vm-dns-controller \
+  --set image.tag=<branch>-head
 ```
 
 The controller starts without the ExternalDNS `DNSEndpoint` CRD but reports not ready (`/readyz` returns 503) until the CRD exists. It does not install ExternalDNS or the CRD. The chart ships no CRDs and no `ServiceMonitor`.
@@ -132,13 +131,13 @@ The controller starts without the ExternalDNS `DNSEndpoint` CRD but reports not 
 | `recordTTL` | `--record-ttl` | `300` | `recordTTL` in seconds of every endpoint, 1 to 2147483647 |
 | `sources.staticIP` | `--static-ip-source` | `false` | Also read the `static-ip.harvesterhci.io/<nic>` annotations |
 | `debug` | `--debug` | `false` | Debug log level |
-| `image.repository`, `image.tag` | | `ghcr.io/gusraggio/harvester-vm-dns-controller`, `main-head` | Controller image. The tag defaults to the chart `appVersion` when empty |
-| `resources`, `nodeSelector`, `tolerations`, `affinity` | | requests `10m` CPU and `64Mi` memory, no limits | Standard pod settings |
+| `image.repository`, `image.tag` | | `ghcr.io/gusraggio/harvester-vm-dns-controller`, `main-head` | Controller image, not published yet (see above). The tag defaults to the chart `appVersion` when empty |
+| `resources`, `nodeSelector`, `tolerations`, `affinity` | | requests `10m` CPU and `128Mi` memory, a `768Mi` memory limit and no CPU limit | Standard pod settings |
 | `service.metricsPort` | `--http-address` | `8080` | Port of `/healthz`, `/readyz` and `/metrics` |
 
-The chart sets the flags above. Two flags have no chart value: `--no-leader-election` (development only) and `--kubeconfig` (default: in-cluster configuration).
+The chart sets the flags above. Two flags have no chart value: `--no-leader-election` (development only) and `--kubeconfig` (default: `$KUBECONFIG` or `~/.kube/config`, falling back to the in-cluster configuration).
 
-The pod runs as a non-root user with no privilege escalation, all capabilities dropped and the `RuntimeDefault` seccomp profile. It has one replica and uses leader election through a `Lease` named `vm-dns-controller` in `kube-system`. The liveness probe is `/healthz`. The readiness probe is `/readyz`, which only checks that the `DNSEndpoint` API is served and never depends on the lease.
+The pod runs as user 65532 with no privilege escalation, all capabilities dropped, a read-only root filesystem and the `RuntimeDefault` seccomp profile. The image also runs as user 65532 when nothing sets one. The ServiceAccount does not auto-mount its token, and only the controller pod mounts it. The pod has one replica and uses leader election through a `Lease` named `vm-dns-controller` in `kube-system`. The liveness probe is `/healthz`. The readiness probe is `/readyz`, which only checks that the `DNSEndpoint` API is served and never depends on the lease.
 
 ## ExternalDNS configuration
 
