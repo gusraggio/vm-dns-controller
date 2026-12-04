@@ -710,7 +710,7 @@ ClusterRole `harvester-vm-dns-controller`. It is justified because there are VMs
 
 - Role in `kube-system`, vm-dhcp style and not a ClusterRole with `*` [Code] harvester/charts@e082426b charts/harvester-vm-dhcp-controller/templates/rbac.yaml:110-153: `coordination.k8s.io` leases with `create` (resourceNames cannot restrict create, because the name is not known at authorization time), and `get` and `update` only on resourceNames `[vm-dns-controller]`. Without that limit the token could overwrite the Leases of kube-scheduler, kube-controller-manager and the other leaders in kube-system. client-go leader election gets and updates the Lease by name and creates it with that name. The manual runs on the test cluster (§12) used the earlier rule (get, create and update on all leases); the narrowed rule is checked by `test/chart/check.sh`, not on a cluster.
 - Nothing on Secrets, CRDs, `dnsendpoints/status` or `*/finalizers`, and no write verb on `kubevirt.io`.
-- No `get`: every read goes through the informer caches, which need only list and watch. [Lab] Every test on the v1.10.0-rc4 cluster ran with this role and logged no RBAC Forbidden.
+- No `get`: every read goes through the informer caches, which need only list and watch. [Lab] Every test on the v1.10.0-rc4 cluster ran with this role and logged no RBAC Forbidden outside the test that removed the write verbs on purpose (§12).
 - Discovery needs no extra RBAC (`system:discovery`).
 - Rules on absent CRDs do no harm, and they avoid changing the chart when an add-on is enabled later.
 
