@@ -15,4 +15,7 @@ ENV ARCH=${TARGETPLATFORM#linux/}
 
 COPY --from=bin vm-dns-controller-${ARCH} /usr/bin/vm-dns-controller
 
+# The same non-root user as the chart's runAsUser, for runs outside the chart.
+USER 65532:65532
+
 ENTRYPOINT [ "vm-dns-controller" ]
