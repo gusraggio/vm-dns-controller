@@ -29,7 +29,7 @@ if [[ -z "$DIRTY" && -n "$GIT_TAG" ]]; then
     IMAGE_PUSH_TAG="${GIT_TAG}"
     VERSION="$GIT_TAG"
 else
-    IMAGE_PUSH_TAG="${COMMIT_BRANCH}-head"
+    IMAGE_PUSH_TAG="${COMMIT_BRANCH//\//-}-head"
     VERSION="${COMMIT}${DIRTY}"
 fi
 
