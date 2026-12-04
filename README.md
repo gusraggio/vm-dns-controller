@@ -167,9 +167,10 @@ The chart grants the controller:
 | ClusterRole | `kubeovn.io` | `ips` | `list`, `watch` |
 | ClusterRole | `externaldns.k8s.io` | `dnsendpoints` | `list`, `watch`, `create`, `update`, `delete` |
 | ClusterRole | core | `events` | `create`, `patch` |
-| Role in `kube-system` | `coordination.k8s.io` | `leases` | `get`, `create`, `update` |
+| Role in `kube-system` | `coordination.k8s.io` | `leases` | `create` |
+| Role in `kube-system` | `coordination.k8s.io` | `leases` named `vm-dns-controller` | `get`, `update` |
 
-There is no write verb on `kubevirt.io`, `network.harvesterhci.io` or `kubeovn.io`, and no access to Secrets, CRDs, `dnsendpoints/status` or finalizers. Rules on resources whose CRD is absent do no harm, and they avoid changing the chart when an add-on is enabled later.
+Kubernetes cannot limit `create` to one name, so `create` has its own rule. There is no write verb on `kubevirt.io`, `network.harvesterhci.io` or `kubeovn.io`, and no access to Secrets, CRDs, `dnsendpoints/status` or finalizers. Rules on resources whose CRD is absent do no harm, and they avoid changing the chart when an add-on is enabled later.
 
 ## Disable, uninstall and clean up
 
