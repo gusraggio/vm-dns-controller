@@ -811,18 +811,18 @@ The alert side is automated in `test/promtool/rules_test.yaml`: with a rising `v
 
 **e2e (on a Harvester cluster, with the vm-dhcp add-on pattern; before leaving experimental, Deviation in §3):** enable the add-on with a zone; VM with Managed DHCP: record before boot, kept when it is stopped; VM with Kube-OVN: record; VLAN VM with guest agent: record after boot, which disappears when it is stopped without any `NoIPSource`, a reboot from inside the guest does not emit `NoIPSource` either, and on a restart count writes and seconds of NXDOMAIN; VLAN VM without agent: `NoIPSource` exactly once after the grace period and no record; opt-out and VM deletion delete the record; disable the add-on and then delete a VM and a namespace (#12425). These tests are not automated yet. [Lab] Each case ran once by hand on the test cluster, with `helm uninstall` standing in for disabling the Addon object; the restart numbers are in §13.
 
-**Scale (before leaving experimental; Deviation in §3):** 1k and 10k synthetic VMs. Measure peak RSS against N, which sets the chart memory limit (§3); convergence after the load and after a restart; `apiserver_request_total` by verb and `vmdns_writes_total`, with zero writes in steady state; `lasso_controller_total_handler_execution{handler_name="vm-dns-controller",has_error="true"}` minus `vmdns_reconcile_errors_total`, which gives the frequency of stale-cache results (§6.5) only if the run had zero 422s and zero cache errors (any 422 fails the scale test); per-minute churn of VMI status; time from the VM to the DNS answer.
+**Scale (before leaving experimental; Deviation in §3):** 1k and 10k synthetic VMs. Measure peak RSS against N (the first run set the chart memory request and limit, §3; repeated runs with running VMs check it); convergence after the load and after a restart; `apiserver_request_total` by verb and `vmdns_writes_total`, with zero writes in steady state; `lasso_controller_total_handler_execution{handler_name="vm-dns-controller",has_error="true"}` minus `vmdns_reconcile_errors_total`, which gives the frequency of stale-cache results (§6.5) only if the run had zero 422s and zero cache errors (any 422 fails the scale test); per-minute churn of VMI status; time from the VM to the DNS answer.
 
-[Lab] First run on the v1.10.0-rc4 test cluster, one run per step, with halted opted-in VMs that carry a Multus NIC and a `static-ip` annotation (so they produce writes without a VMI):
+[Lab] First run on the v1.10.0-rc4 test cluster, one run per step, with halted opted-in VMs that carry a Multus NIC and a `static-ip` annotation (so they produce writes without a VMI). Each step added its VMs to those of the previous steps, with 12 parallel `kubectl create`; the load took 36 to 154 s and overlapped the controller:
 
-| N | Peak RSS | Converged after load | Converged after restart | Steady-state writes | Errors and 422s |
-|---|---|---|---|---|---|
-| 1,000 | 87 MiB | 62 s | 8.6 s | 0 | 0 |
-| 5,000 | 168 MiB | 204 s | 7.6 s | 0 | 0 |
-| 10,000 | 266 MiB | 255 s | 6.1 s | 0 | 0 |
-| 12,000 (2,000 of them with ~10 KB objects) | 331 MiB | 97 s | about 6 s | 0 | 0 |
+| Step | VMs added (total) | Peak RSS | Converged, from load start / after load end | Converged after restart | Steady-state writes | Errors and 422s |
+|---|---|---|---|---|---|---|
+| 1 | 1,000 (1,000) | 87 MiB | 62 s / 22 s | 8.6 s | 0 in 300 s | 0 |
+| 2 | 4,000 (5,000) | 168 MiB | 204 s / 81 s | 7.6 s | 0 in 300 s | 0 |
+| 3 | 5,000 (10,000) | 266 MiB | 255 s / 99 s | 6.1 s | 0 in a repeated 600 s window; the first 300 s window had 1 delete and 1 create for a running VLAN VM with the guest agent whose guest restarted its network during an OS update (§13) | 0 |
+| 4 | 2,000 with ~10 KB objects (12,000) | 331 MiB | 97 s / 37 s | about 6 s | 0 in 120 s after the restart | 0 |
 
-The client rate limit (QPS 20) bounds convergence: it matched writes divided by 20 within 2 to 12 s, at about 5 ms of CPU per VM. Memory grows about 20 KiB per small VM over a base of about 65 MiB. Still open before the chart gets a memory limit: running VMs (VMIs are larger objects and add `status.interfaces` churn), repeated runs, and whether QPS and Burst become flags.
+"Converged after restart" counts from the pod delete command and includes about 3 s of pod termination. The times from load start match each step's writes divided by 20 (50 s, 200 s and 250 s for the first three steps) within 2 to 12 s, at about 5 ms of CPU per VM. That match is why this design reads the client rate limit (QPS 20) as the bound [Inference: QPS was not varied]. By the same arithmetic, 10,000 VMs from an empty cluster would take about 500 s [Inference]. The `has_error="true"` series never appeared at scale, so no stale-cache results were seen. Memory grows about 20 KiB per small VM over a base of about 65 MiB. Still open before preview: running VMs (each adds a VMI about the size of its VM) and repeated runs.
 
 ## 13. Risks and open questions
 
