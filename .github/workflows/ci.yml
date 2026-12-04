@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same ref cancels the older run, so an older commit cannot overwrite main-head.
+# A newer push to the same ref cancels the older run while it is still going. Re-running an old main run by hand can still move main-head back.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
