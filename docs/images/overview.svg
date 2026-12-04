@@ -101,7 +101,8 @@
   <!-- Not in scope -->
   <rect class="card" x="510" y="536" width="460" height="160" rx="10"/>
   <text class="h" x="532" y="568">What it does not do</text>
-  <text class="b" x="532" y="601">• Name load balancers (ExternalDNS does, from the Service)</text>
-  <text class="b" x="532" y="633">• Run a DNS server or talk to one directly</text>
-  <text class="b" x="532" y="665">• Custom names: always &lt;vm&gt;.&lt;namespace&gt;.&lt;zone&gt;</text>
+  <text class="b" x="532" y="598">• Name load balancers (ExternalDNS does, from the Service)</text>
+  <text class="b" x="532" y="628">• Ship or update a DNS server: it only writes</text>
+  <text class="b" x="541" y="646">DNSEndpoint objects, and ExternalDNS publishes them</text>
+  <text class="b" x="532" y="676">• Custom names: always &lt;vm&gt;.&lt;namespace&gt;.&lt;zone&gt;</text>
 </svg>
