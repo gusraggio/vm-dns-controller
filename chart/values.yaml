@@ -59,12 +59,16 @@ service:
   # Port of /healthz, /readyz and /metrics.
   metricsPort: 8080
 
-# No memory limit on purpose: the controller caches VMs, VMIs, network configs and IPs,
-# and its peak memory has not been measured at scale yet. Set one only from a measurement.
+# Peak RSS measured with halted VMs: 87 MiB at 1,000 VMs and 266 MiB at 10,000. Every VM and VMI in the
+# cluster is cached, opted in or not, and a running VM adds a VMI about the size of the VM: 10,000 running
+# VMs are estimated at 500 to 600 MiB, under the limit. No CPU limit: bulk writes at the client rate limit
+# use 0.1 to 0.25 CPU, and a limit would throttle them.
 resources:
   requests:
     cpu: 10m
-    memory: 64Mi
+    memory: 128Mi
+  limits:
+    memory: 768Mi
 
 nodeSelector: {}
 

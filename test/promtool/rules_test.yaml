@@ -184,7 +184,7 @@ tests:
         container: harvester-vm-dns-controller
         reason: OOMKilled
       exp_annotations:
-        summary: vm-dns-controller was OOMKilled. It has no memory limit, so the node ran out of memory.
+        summary: vm-dns-controller was OOMKilled. Raise resources.limits.memory.
   # The last terminated reason stays OOMKilled after the restarts stop: no new alert.
   - eval_time: 28m
     alertname: VMDNSControllerOOMKilled

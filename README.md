@@ -302,7 +302,7 @@ spec:
       labels:
         severity: warning
       annotations:
-        summary: vm-dns-controller was OOMKilled. It has no memory limit, so the node ran out of memory.
+        summary: vm-dns-controller was OOMKilled. Raise resources.limits.memory.
     - alert: VMDNSControllerVMsNeedAttention
       expr: max(vmdns_vms{state=~"not_owned|name_conflict|rejected"}) > 0
       labels:

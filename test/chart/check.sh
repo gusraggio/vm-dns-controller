@@ -75,3 +75,5 @@ check "the ServiceAccount does not auto-mount its token" \
   '.[] | select(.kind == "ServiceAccount") | .automountServiceAccountToken == false'
 check "the pod mounts the API token" "$POD | .automountServiceAccountToken == true"
 check "a read-only root filesystem" "$POD | .containers[0].securityContext.readOnlyRootFilesystem == true"
+# A CPU limit would throttle bulk writes, which use 0.1 to 0.25 CPU at the client rate limit.
+check "a memory limit and no CPU limit" "$POD | .containers[0].resources.limits | .memory != null and .cpu == null"
