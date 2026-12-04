@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same ref cancels the older run, so an older commit cannot overwrite main-head.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
