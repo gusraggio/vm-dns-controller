@@ -418,7 +418,7 @@ How it behaves on a deletion, according to the code:
 6. If `res.RequeueAfter > 0`: `h.vms.EnqueueAfter(ns, name, d)`. It uses `AddAfter`, without the backoff or the error log of returning an error [Code] harvester@e8653cce7 vendor/github.com/rancher/lasso/pkg/controller/controller.go:276-285.
 7. Return nil.
 
-In steady state, every pass ends with `Action == None` and no API calls. Each of our writes causes exactly one more no-op pass, through the DNSEndpoint event and through the status that ExternalDNS writes. The lasso resync (600 min) stays as the last safety net.
+In steady state, every pass ends with `Action == None` and no API calls. Each Create or Update causes one or two more no-op passes: one from the event of our own write, then one from the `observedGeneration` status that ExternalDNS writes at its next sync. A Delete causes one, with no status write. The lasso resync (600 min) stays as the last safety net.
 
 ### 6.2 `Decide` evaluation order
 
@@ -507,7 +507,7 @@ In steady state, every pass ends with `Action == None` and no API calls. Each of
 
 - A transient error never emits an event and never touches the per-key state.
 - A terminal error never returns an error, so it does not loop.
-- The only triggers of a pass are the watches, the `RequeueAfter` values of §7 and §10.3, and the resync.
+- The only triggers of a pass are the watches, the `RequeueAfter` values of §7 and §10.3, the backoff retry after a transient error (§6.1 step 4), and the resync.
 - An object rejected with 422 is retried on every pass an event triggers, with no requeue of its own. The gauge shows it.
 
 ## 7. Conflicts and transitions
