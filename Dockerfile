@@ -6,7 +6,11 @@ ARG MK_HOST_ARCH
 ENV ARCH=$MK_HOST_ARCH
 ENV GOTOOLCHAIN=auto
 
-RUN zypper -n install tar gzip bash git docker less file curl wget
+# Retry the package install on transient repository errors instead of failing the build.
+RUN for i in 1 2 3 4 5; do \
+      zypper -n install tar gzip bash git docker less file curl wget && exit 0; \
+      echo "zypper install failed (attempt $i of 5), retrying in 20 s"; sleep 20; zypper -n refresh || true; \
+    done; exit 1
 
 COPY --from=golangci/golangci-lint:v2.12.2-alpine@sha256:91b27804074a0bacea298707f016911e60cf0cdbc6c7bf5ccacb5f0606d18d60 /usr/bin/golangci-lint /usr/local/bin/golangci-lint
 
