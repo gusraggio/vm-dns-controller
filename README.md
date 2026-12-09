@@ -19,9 +19,9 @@ The controller does not run a DNS server and never talks to one. It runs as the 
 
 ## Status
 
-The add-on is `experimental` and disabled by default. Experimental means roughly implemented end to end, without sufficient test coverage. Moving to `preview` requires end-to-end tests on a Harvester cluster and a scale test with 1,000 and 10,000 running VMs.
+The add-on is `experimental` and disabled by default. CI runs unit tests, envtest tests against a real kube-apiserver, and checks of the chart and the alert rules. What is missing is automated testing on a real Harvester cluster: moving to `preview` requires end-to-end tests on a Harvester cluster and a scale test with 1,000 and 10,000 running VMs.
 
-The repo tests the controller with unit tests, envtest tests against a real kube-apiserver, and checks of the chart and the alert rules. The behavior on a real cluster was checked by hand, once, on a Harvester v1.10.0-rc4 test cluster with an earlier commit. A later smoke test there rechecked only the pod security settings, the memory limit, the Lease rule, the name length limits and the network join (see [docs/design.md](docs/design.md) §12). No automated test runs the controller under the chart RBAC, and CI has no cluster test suite.
+The behavior on a real cluster was checked by hand, once, on a Harvester v1.10.0-rc4 test cluster with an earlier commit. A later smoke test there rechecked only the pod security settings, the memory limit, the Lease rule, the name length limits and the network join (see [docs/design.md](docs/design.md) §12). No automated test runs the controller under the chart RBAC, and CI has no cluster test suite.
 
 CI publishes the controller image `ghcr.io/gusraggio/harvester-vm-dns-controller` (see [Install and configure](#install-and-configure)). The add-on and the chart are not published in any chart repository.
 
