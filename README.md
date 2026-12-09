@@ -25,7 +25,9 @@ The behavior on a real cluster was checked by hand, once, on a Harvester v1.10.0
 
 CI publishes the controller image `ghcr.io/gusraggio/harvester-vm-dns-controller` (see [Install and configure](#install-and-configure)). The add-on and the chart are not published in any chart repository.
 
-The chart requests 128Mi of memory and limits it to 768Mi, with no CPU limit. The controller caches every VM and VM instance in the cluster, opted in or not, and also the network configs, the Kube-OVN IPs and every `DNSEndpoint`. On the test cluster, peak memory (RSS) with halted VMs was 87 MiB at 1,000 VMs and 266 MiB at 10,000. A running VM adds a VM instance about the size of the VM. That cost is estimated, not measured: about 50 KiB per running VM, or 500 to 600 MiB at 10,000.
+The chart requests 64Mi of memory and limits it to 768Mi, with no CPU limit. The controller caches every VM and VM instance in the cluster, opted in or not, and also the network configs, the Kube-OVN IPs and every `DNSEndpoint`. On the test cluster, peak memory (RSS) with halted VMs was 87 MiB at 1,000 VMs and 266 MiB at 10,000. A running VM adds a VM instance about the size of the VM. That cost is estimated, not measured: about 50 KiB per running VM, or 500 to 600 MiB at 10,000.
+
+The 64Mi request is sized for small clusters. At idle with 5 VMs the container uses about 30 MiB, and after a restart with 1,000 halted VMs its cgroup memory peaked at 49 MiB (RSS is higher because it also counts the binary's file pages). With more than about 1,000 VMs, or with many running VMs, raise `resources.requests.memory`. If the pod uses more than its request and the node runs short of memory, the kubelet can evict it before pods that stay within their requests. The DNS records stay published while the pod is down, but they are not updated.
 
 Load balancers are out of scope. Name a VM-type load balancer with a `Service` and ExternalDNS `--source=service`. A guest cluster names its own load balancers with its own ExternalDNS.
 
@@ -144,7 +146,7 @@ The controller starts without the ExternalDNS `DNSEndpoint` CRD but reports not 
 | `sources.staticIP` | `--static-ip-source` | `false` | Also read the `static-ip.harvesterhci.io/<nic>` annotations |
 | `debug` | `--debug` | `false` | Debug log level |
 | `image.repository`, `image.tag` | | `ghcr.io/gusraggio/harvester-vm-dns-controller`, `main-head` | Controller image (see above). The tag defaults to the chart `appVersion` when empty |
-| `resources`, `nodeSelector`, `tolerations`, `affinity` | | requests `10m` CPU and `128Mi` memory, a `768Mi` memory limit and no CPU limit | Standard pod settings |
+| `resources`, `nodeSelector`, `tolerations`, `affinity` | | requests `10m` CPU and `64Mi` memory, a `768Mi` memory limit and no CPU limit | Standard pod settings |
 | `service.metricsPort` | `--http-address` | `8080` | Port of `/healthz`, `/readyz` and `/metrics` |
 
 The chart sets the flags above. Two flags have no chart value: `--no-leader-election` (development only) and `--kubeconfig` (default: `$KUBECONFIG` or `~/.kube/config`, falling back to the in-cluster configuration).

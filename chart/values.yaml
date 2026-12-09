@@ -63,11 +63,13 @@ service:
 # Peak RSS measured with halted VMs: 87 MiB at 1,000 VMs and 266 MiB at 10,000. Every VM and VMI in the
 # cluster is cached, opted in or not, and a running VM adds a VMI about the size of the VM: 10,000 running
 # VMs are estimated at 500 to 600 MiB, under the limit. No CPU limit: bulk writes at the client rate limit
-# use 0.1 to 0.25 CPU, and a limit would throttle them.
+# use 0.1 to 0.25 CPU, and a limit would throttle them. The 64Mi request covers small clusters: about 30 MiB at idle
+# with 5 VMs, and a cgroup peak of 49 MiB after a restart with 1,000 halted VMs (RSS also counts the binary's file
+# pages). Raise it for larger clusters.
 resources:
   requests:
     cpu: 10m
-    memory: 128Mi
+    memory: 64Mi
   limits:
     memory: 768Mi
 
