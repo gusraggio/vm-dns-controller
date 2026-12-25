@@ -246,17 +246,18 @@ Details about other objects (the namespace, name and UID of the other claimant o
 
 ### Metrics
 
-`/metrics` serves its own registry on the metrics port, with Go, process, workqueue and `vmdns_*` series. No metric has per-VM labels. `vmdns_dnsendpoints` and `vmdns_records` exist only in the leader pod, after its caches sync, and `vmdns_source_enabled` appears after API discovery. Because of that, the alerts use `max`.
+`/metrics` serves its own registry on the metrics port, with Go, process, workqueue and `vmdns_*` series. No metric has per-VM labels. `vmdns_dnsendpoints` exists only in the leader pod, after its caches sync, and `vmdns_source_enabled` appears after API discovery. Because of that, the alerts use `max`.
 
 | Metric | Type | Meaning |
 |---|---|---|
 | `vmdns_vms{state}` | gauge | Opted-in VMs this process has reconciled, by state: `published`, `waiting`, `no_ip_source`, `invalid_name`, `name_conflict`, `not_owned`, `rejected` |
 | `vmdns_dnsendpoints{state}` | gauge | `DNSEndpoint` objects with the managed-by label: `managed`, `stale` (belongs to an earlier VM with the same name), `orphaned` (no owner reference at all) and `foreign` (any other owner) |
-| `vmdns_records{type}` | gauge | Published `A` and `AAAA` endpoints of the managed objects |
 | `vmdns_writes_total{verb}` | counter | Successful create, update and delete calls. It stays flat in steady state |
 | `vmdns_source_enabled{source}` | gauge | 1 if the `vmnetcfg` or `kubeovn` resource is served, or the `static` source is on |
 | `vmdns_reconcile_errors_total` | counter | API errors that need attention: 422, RBAC, 5xx, 429 and timeouts. Stale-cache results (AlreadyExists on Create, 409 or NotFound on Update, 409 on Delete) do not count |
 | `vmdns_last_successful_reconcile_timestamp_seconds` | gauge | Time of the last successful reconcile. 0 means never |
+
+For record counts, use the metrics of the ExternalDNS instance dedicated to the VM zone: `external_dns_source_records{record_type}` (values `a` and `aaaa`) counts what the labeled `DNSEndpoint` objects request, and `external_dns_controller_verified_records{record_type}` counts the records also found in the zone.
 
 The chart ships no `ServiceMonitor`. To scrape the controller with the Prometheus Operator, create one. This example was not tested on a Harvester cluster.
 

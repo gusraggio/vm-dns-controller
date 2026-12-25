@@ -268,7 +268,7 @@ func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 		assert.True(t, ok, "%s must be exposed while the gate waits", line)
 		assert.Equal(t, "0", v, line)
 	}
-	for _, name := range []string{"vmdns_source_enabled", "vmdns_dnsendpoints", "vmdns_records"} {
+	for _, name := range []string{"vmdns_source_enabled", "vmdns_dnsendpoints"} {
 		assert.NotContains(t, body, name, "%s needs the API or the discovery result", name)
 	}
 
@@ -282,7 +282,6 @@ func TestDNSEndpointCRDAbsentThenCreated(t *testing.T) {
 	require.Eventually(t, func() bool { return strings.Contains(p.metrics(), "workqueue_depth{") }, waitFor, tick,
 		"workqueue_depth is missing: something called workqueue.SetProvider before the registry did")
 	series(t, p, `vmdns_dnsendpoints{state="managed"}`)
-	series(t, p, `vmdns_records{type="A"}`)
 
 	p.stop(t)
 	_, err := p.exits(t)

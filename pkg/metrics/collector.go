@@ -13,14 +13,9 @@ import (
 	ctlkubevirtv1 "github.com/gusraggio/vm-dns-controller/pkg/generated/controllers/kubevirt.io/v1"
 )
 
-var (
-	endpointsDesc = prometheus.NewDesc("vmdns_dnsendpoints",
-		"DNSEndpoints that carry the managed-by label, by ownership: managed, stale, orphaned (no ownerReference) or foreign.",
-		[]string{"state"}, nil)
-	recordsDesc = prometheus.NewDesc("vmdns_records",
-		"Published A and AAAA endpoints of the managed DNSEndpoints, by record type.",
-		[]string{"type"}, nil)
-)
+var endpointsDesc = prometheus.NewDesc("vmdns_dnsendpoints",
+	"DNSEndpoints that carry the managed-by label, by ownership: managed, stale, orphaned (no ownerReference) or foreign.",
+	[]string{"state"}, nil)
 
 // The states of vmdns_dnsendpoints.
 const (
@@ -30,10 +25,7 @@ const (
 	endpointForeign  = "foreign"
 )
 
-var (
-	endpointStates = []string{endpointManaged, endpointStale, endpointOrphaned, endpointForeign}
-	recordTypes    = []string{dnsv1alpha1.RecordTypeA, dnsv1alpha1.RecordTypeAAAA}
-)
+var endpointStates = []string{endpointManaged, endpointStale, endpointOrphaned, endpointForeign}
 
 type endpointCollector struct {
 	eps ctldnsv1alpha1.DNSEndpointCache
@@ -48,7 +40,6 @@ func NewEndpointCollector(eps ctldnsv1alpha1.DNSEndpointCache, vms ctlkubevirtv1
 
 func (c *endpointCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- endpointsDesc
-	ch <- recordsDesc
 }
 
 func (c *endpointCollector) Collect(ch chan<- prometheus.Metric) {
@@ -59,7 +50,6 @@ func (c *endpointCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	states := map[string]int{}
-	records := map[string]int{}
 	for _, obj := range objs {
 		state, err := c.state(obj)
 		if err != nil {
@@ -67,20 +57,9 @@ func (c *endpointCollector) Collect(ch chan<- prometheus.Metric) {
 			return
 		}
 		states[state]++
-		if state != endpointManaged {
-			continue
-		}
-		for _, ep := range obj.Spec.Endpoints {
-			if ep != nil {
-				records[ep.RecordType]++
-			}
-		}
 	}
 	for _, s := range endpointStates {
 		ch <- prometheus.MustNewConstMetric(endpointsDesc, prometheus.GaugeValue, float64(states[s]), s)
-	}
-	for _, t := range recordTypes {
-		ch <- prometheus.MustNewConstMetric(recordsDesc, prometheus.GaugeValue, float64(records[t]), t)
 	}
 }
 

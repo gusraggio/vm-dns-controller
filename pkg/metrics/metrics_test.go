@@ -65,7 +65,7 @@ func TestNew_ExportsAtZero(t *testing.T) {
 		assert.Zero(t, v, name)
 	}
 	// These assert facts about the cluster, so they wait for the data.
-	for _, name := range []string{"vmdns_source_enabled", "vmdns_dnsendpoints", "vmdns_records"} {
+	for _, name := range []string{"vmdns_source_enabled", "vmdns_dnsendpoints"} {
 		_, ok := value(t, reg, name, nil)
 		assert.False(t, ok, name)
 	}
