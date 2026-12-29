@@ -16,6 +16,90 @@ sources:
 # Set the log level to debug.
 debug: false
 
+# An ExternalDNS instance dedicated to this controller, installed with the chart. It reads only the DNSEndpoint
+# objects of the controller and publishes them to the DNS provider. These flags are fixed: --source=crd,
+# --label-filter=dns.harvesterhci.io/managed-by=vm-dns-controller, --policy=sync, --registry=txt and --domain-filter
+# (zone, or domainFilter when set). The DNSEndpoint CRD (crds/) is installed whether it is enabled or not.
+externalDNS:
+  # false: bring your own ExternalDNS, see the README for the flags it needs. The chart installs only the CRD.
+  enabled: false
+  # Required when enabled: rfc2136 (BIND with TSIG, or Active Directory with auth gss-tsig), pdns, aws, cloudflare,
+  # azure (also azure-dns and azure-private-dns) or google. Another in-tree ExternalDNS provider takes its flags from
+  # extraArgs and its keys from the Secret. aws-sd and pihole are not accepted: they cannot keep TXT ownership records.
+  provider: ""
+  # Required when enabled. Unique per ExternalDNS instance and stable over time: every TXT ownership record carries
+  # it, and ExternalDNS skips the records of another owner. Lowercase letters, digits and hyphens, up to 63.
+  txtOwnerId: ""
+  # Optional: an old owner whose records are adopted, for a rebuilt cluster or a renamed owner.
+  migrateFromTxtOwner: ""
+  # Optional. Empty means zone. Set it to the parent zone only for google or pdns when their zone is the parent of
+  # zone: ExternalDNS can then publish anywhere in the parent zone. The render fails unless it is zone or a parent.
+  domainFilter: ""
+  # Time between two syncs, not zero. The records of deleted VMs go away at the next sync.
+  interval: 1m
+  credentials:
+    # An existing Secret in the release namespace, never created by the chart. It is loaded as environment variables
+    # and mounted at /etc/external-dns/credentials, so each key is an ExternalDNS variable
+    # (EXTERNAL_DNS_RFC2136_TSIG_SECRET, CF_API_TOKEN...) or a file (azure.json, credentials.json).
+    # Not used with rfc2136.auth none.
+    secretName: harvester-vm-dns-controller-credentials
+    # Change it after replacing the Secret: it is a pod annotation, so a new value restarts ExternalDNS, which reads
+    # the Secret only when it starts.
+    revision: ""
+  rfc2136:
+    # Required. With gss-tsig, the real FQDN of the domain controller (the Kerberos SPN), not an IP.
+    host: ""
+    port: 53
+    # Zone on the DNS server. Empty means zone. It can be a parent zone (example.com).
+    zone: ""
+    # tsig, gss-tsig (Active Directory) or none.
+    auth: tsig
+    # With tsig. The secret goes in the Secret as EXTERNAL_DNS_RFC2136_TSIG_SECRET.
+    tsigKeyName: ""
+    # hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384 or hmac-sha512.
+    tsigSecretAlg: hmac-sha256
+    # With gss-tsig. The password goes in the Secret as EXTERNAL_DNS_RFC2136_KERBEROS_PASSWORD. The chart writes
+    # /etc/krb5.conf with this realm and host as its KDC. The realm is uppercase, for example CORP.EXAMPLE.COM.
+    kerberos:
+      realm: ""
+      username: ""
+  pdns:
+    # Required, for example https://pdns.example.com:8081. The API key goes in the Secret as EXTERNAL_DNS_PDNS_API_KEY.
+    server: ""
+    serverID: localhost
+  aws:
+    # AWS_DEFAULT_REGION. The keys go in the Secret as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+    # The chart always passes --aws-zone-match-parent, so a hosted zone that is the parent of zone works.
+    region: us-east-1
+    # "" (any), public or private.
+    zoneType: ""
+  azure:
+    # The Azure DNS zone, also for azure-dns and azure-private-dns. Empty means zone. azure.json goes in the Secret.
+    zoneName: ""
+  cloudflare:
+    # Required: the ID of the Cloudflare zone. The token goes in the Secret as CF_API_TOKEN.
+    zoneID: ""
+    proxied: false
+  google:
+    # Required. credentials.json goes in the Secret.
+    project: ""
+  # More ExternalDNS flags, for example --rfc2136-min-ttl=60s, or --zone-id-filter=<hosted zone ID> with aws. The render
+  # fails on a flag that the chart sets for the selected provider, or that widens what ExternalDNS reads or publishes.
+  extraArgs: []
+  image:
+    repository: registry.k8s.io/external-dns/external-dns
+    tag: v0.24.0
+  imagePullSecrets: []
+  # Pod dnsConfig, for example to resolve the domain controller through the Active Directory DNS servers.
+  dnsConfig: {}
+  # Starting values, not measured yet.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 48Mi
+    limits:
+      memory: 256Mi
+
 replicaCount: 1
 
 image:
@@ -73,6 +157,7 @@ resources:
   limits:
     memory: 768Mi
 
+# nodeSelector, tolerations, affinity, podAnnotations and podLabels apply to the controller pod only.
 nodeSelector: {}
 
 tolerations: []

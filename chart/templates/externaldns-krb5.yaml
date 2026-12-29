@@ -1,0 +1,18 @@
+{{- $e := .Values.externalDNS }}
+{{- if and $e.enabled (eq $e.provider "rfc2136") (eq $e.rfc2136.auth "gss-tsig") }}
+# GSS-TSIG does not start without /etc/krb5.conf. In Active Directory every domain controller is a KDC.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}-krb5
+  labels:
+    {{- include "harvester-vm-dns-controller.externalDNS.labels" . | nindent 4 }}
+data:
+  krb5.conf: |
+    [libdefaults]
+      default_realm = {{ $e.rfc2136.kerberos.realm }}
+    [realms]
+      {{ $e.rfc2136.kerberos.realm }} = {
+        kdc = {{ $e.rfc2136.host }}
+      }
+{{- end }}

@@ -15,3 +15,9 @@ modified as described:
     from endpoint/endpoint.go and endpoint/labels.go. Only the type
     declarations, the record type constants and their markers are kept. The
     methods and the unexported refObjects field are removed.
+
+The following files are copied unchanged from external-dns v0.24.0 (c40894ac):
+
+  chart/crds/dnsendpoints.externaldns.k8s.io.yaml
+  test/envtest/crds/dnsendpoints.externaldns.k8s.io.yaml
+    from config/crd/standard/dnsendpoints.externaldns.k8s.io.yaml.

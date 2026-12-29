@@ -1,0 +1,98 @@
+{{- $e := .Values.externalDNS }}
+{{- if $e.enabled }}
+{{- $creds := not (and (eq $e.provider "rfc2136") (eq $e.rfc2136.auth "none")) }}
+{{- $krb5 := and (eq $e.provider "rfc2136") (eq $e.rfc2136.auth "gss-tsig") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+  labels:
+    {{- include "harvester-vm-dns-controller.externalDNS.labels" . | nindent 4 }}
+spec:
+  # ExternalDNS has no leader election: two pods must never run at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "harvester-vm-dns-controller.externalDNS.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # ExternalDNS reads the Secret only when it starts: a new revision restarts it. A values file parses an integer
+        # as float64, which would render as 2.0261229e+07.
+        {{- $r := $e.credentials.revision }}
+        dns.harvesterhci.io/credentials-revision: {{ if kindIs "float64" $r }}{{ int64 $r | quote }}{{ else }}{{ $r | quote }}{{ end }}
+      labels:
+        {{- include "harvester-vm-dns-controller.externalDNS.labels" . | nindent 8 }}
+    spec:
+      {{- with $e.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+      # The ServiceAccount opts out of auto-mounting: only this pod, which has a single container, gets the token.
+      automountServiceAccountToken: true
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with $e.dnsConfig }}
+      dnsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: external-dns
+          image: "{{ $e.image.repository }}:{{ $e.image.tag }}"
+          args:
+          {{- include "harvester-vm-dns-controller.externalDNS.args" . | nindent 10 }}
+          {{- if and (eq $e.provider "aws") $e.aws.region }}
+          env:
+          - name: AWS_DEFAULT_REGION
+            value: {{ $e.aws.region | quote }}
+          {{- else if eq $e.provider "google" }}
+          env:
+          - name: GOOGLE_APPLICATION_CREDENTIALS
+            value: /etc/external-dns/credentials/credentials.json
+          {{- end }}
+          {{- if $creds }}
+          # The Secret keys are ExternalDNS environment variables. Neither the variables nor the volume are optional:
+          # without the Secret the pod stays in ContainerCreating with FailedMount events.
+          envFrom:
+          - secretRef:
+              name: {{ required "externalDNS.credentials.secretName is required" $e.credentials.secretName }}
+          {{- end }}
+          ports:
+          - name: http
+            protocol: TCP
+            containerPort: 7979
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $e.resources | nindent 12 }}
+          {{- if $creds }}
+          volumeMounts:
+          - name: credentials
+            mountPath: /etc/external-dns/credentials
+            readOnly: true
+          {{- if $krb5 }}
+          - name: krb5
+            mountPath: /etc/krb5.conf
+            subPath: krb5.conf
+            readOnly: true
+          {{- end }}
+          {{- end }}
+      {{- if $creds }}
+      volumes:
+      - name: credentials
+        secret:
+          secretName: {{ $e.credentials.secretName }}
+      {{- if $krb5 }}
+      - name: krb5
+        configMap:
+          name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}-krb5
+      {{- end }}
+      {{- end }}
+{{- end }}

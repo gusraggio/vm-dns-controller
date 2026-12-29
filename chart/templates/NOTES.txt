@@ -1,3 +1,34 @@
+{{- $e := .Values.externalDNS }}
 The harvester-vm-dns-controller has been installed into "{{ .Release.Namespace }}" namespace.
 It publishes records under the zone "{{ .Values.zone }}" as ExternalDNS DNSEndpoint objects.
-ExternalDNS must be installed and configured separately, see the README.
+{{- if $e.enabled }}
+{{- $edns := include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+
+ExternalDNS installed: provider {{ $e.provider }}{{ if eq $e.provider "rfc2136" }} (auth {{ $e.rfc2136.auth }}){{ end }}, owner "{{ $e.txtOwnerId }}", domain filter "{{ $e.domainFilter | default .Values.zone }}".
+{{- if and (eq $e.provider "rfc2136") (eq $e.rfc2136.auth "none") }}
+It sends unsigned updates and uses no Secret.
+{{- else }}
+Credentials come from the Secret "{{ $e.credentials.secretName }}" in "{{ .Release.Namespace }}". If the pod stays in
+ContainerCreating with FailedMount events, the Secret is missing:
+  kubectl -n {{ .Release.Namespace }} describe pod -l app.kubernetes.io/name={{ $edns }}
+After replacing the Secret, change externalDNS.credentials.revision so that ExternalDNS restarts with it.
+{{- end }}
+{{- if and (eq $e.provider "rfc2136") (eq $e.rfc2136.auth "gss-tsig") }}
+GSS-TSIG needs TCP and UDP 88 from the nodes to {{ $e.rfc2136.host }}, clocks in sync with the domain, and zone
+transfers allowed to the node addresses (AXFR is not signed).
+{{- end }}
+Authentication and update errors show in the logs:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ $edns }}
+
+Disabling the add-on also removes ExternalDNS, and the records stay in the DNS server. To remove them first:
+  kubectl -n {{ .Release.Namespace }} scale deploy {{ include "harvester-vm-dns-controller.fullname" . }} --replicas=0
+  kubectl delete dnsendpoints -A -l dns.harvesterhci.io/managed-by=vm-dns-controller
+  # wait one interval ({{ $e.interval }}) and check that ExternalDNS deleted the records, then disable the add-on
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ $edns }} --since=5m | grep -i delete
+{{- else }}
+
+ExternalDNS not installed (externalDNS.enabled is false): bring your own, or set externalDNS.enabled,
+externalDNS.provider and externalDNS.txtOwnerId. Your ExternalDNS needs --source=crd,
+--label-filter=dns.harvesterhci.io/managed-by=vm-dns-controller, --policy=sync, --domain-filter={{ .Values.zone }},
+a --txt-owner-id that no other instance uses, and no TXT prefix or suffix. See the README.
+{{- end }}

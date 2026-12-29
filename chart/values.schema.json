@@ -20,6 +20,181 @@
         "staticIP": { "type": "boolean" }
       }
     },
-    "debug": { "type": "boolean" }
+    "debug": { "type": "boolean" },
+    "externalDNS": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "provider": {
+          "description": "The in-tree providers of ExternalDNS v0.24.0, without webhook (it needs a sidecar), inmemory, and aws-sd and pihole (they cannot keep the TXT ownership records of --registry=txt). Only rfc2136, pdns, aws, cloudflare, azure (and azure-dns, azure-private-dns) and google get flags from the chart.",
+          "type": "string",
+          "enum": ["", "rfc2136", "pdns", "aws", "cloudflare", "azure", "google",
+            "alibabacloud", "azure-dns", "azure-private-dns", "civo", "coredns", "dnsimple", "exoscale",
+            "godaddy", "linode", "ns1", "oci", "ovh", "scaleway", "skydns"]
+        },
+        "txtOwnerId": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+        },
+        "migrateFromTxtOwner": { "type": "string" },
+        "domainFilter": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*\\.?$"
+        },
+        "interval": {
+          "description": "A Go duration, such as 1m or 30s, and not zero: ExternalDNS would then sync every second.",
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$",
+          "not": { "pattern": "^(0+(\\.0+)?(ns|us|µs|ms|s|m|h))+$" }
+        },
+        "credentials": {
+          "type": "object",
+          "properties": {
+            "secretName": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+            },
+            "revision": { "type": ["string", "integer"] }
+          }
+        },
+        "rfc2136": {
+          "type": "object",
+          "properties": {
+            "host": { "type": "string" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "zone": { "type": "string" },
+            "auth": { "enum": ["tsig", "gss-tsig", "none"] },
+            "tsigKeyName": { "type": "string" },
+            "tsigSecretAlg": { "enum": ["hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"] },
+            "kerberos": {
+              "type": "object",
+              "properties": {
+                "realm": {
+                  "description": "Uppercase, as Active Directory answers with it: gokrb5 rejects a reply in another realm.",
+                  "type": "string",
+                  "pattern": "^$|^[A-Z0-9]([-A-Z0-9]*[A-Z0-9])?(\\.[A-Z0-9]([-A-Z0-9]*[A-Z0-9])?)*$"
+                },
+                "username": { "type": "string" }
+              }
+            }
+          }
+        },
+        "pdns": {
+          "type": "object",
+          "properties": {
+            "server": { "type": "string" },
+            "serverID": { "type": "string", "minLength": 1 }
+          }
+        },
+        "aws": {
+          "type": "object",
+          "properties": {
+            "region": { "type": "string" },
+            "zoneType": { "enum": ["", "public", "private"] }
+          }
+        },
+        "azure": {
+          "type": "object",
+          "properties": {
+            "zoneName": { "type": "string" }
+          }
+        },
+        "cloudflare": {
+          "type": "object",
+          "properties": {
+            "zoneID": { "type": "string" },
+            "proxied": { "type": "boolean" }
+          }
+        },
+        "google": {
+          "type": "object",
+          "properties": {
+            "project": { "type": "string" }
+          }
+        },
+        "extraArgs": { "type": "array", "items": { "type": "string" } },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": { "type": "string", "minLength": 1 },
+            "tag": { "type": "string", "minLength": 1 }
+          }
+        },
+        "imagePullSecrets": { "type": "array" },
+        "dnsConfig": { "type": "object" },
+        "resources": { "type": "object" }
+      },
+      "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+      "then": {
+        "required": ["provider", "txtOwnerId"],
+        "properties": {
+          "provider": { "minLength": 1 },
+          "txtOwnerId": { "minLength": 1 }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "provider": { "const": "rfc2136" } } },
+            "then": {
+              "required": ["rfc2136"],
+              "properties": {
+                "rfc2136": {
+                  "required": ["host"],
+                  "properties": { "host": { "minLength": 1 } },
+                  "allOf": [
+                    {
+                      "if": { "properties": { "auth": { "const": "tsig" } } },
+                      "then": {
+                        "required": ["tsigKeyName", "tsigSecretAlg"],
+                        "properties": { "tsigKeyName": { "minLength": 1 } }
+                      }
+                    },
+                    {
+                      "if": { "properties": { "auth": { "const": "gss-tsig" } } },
+                      "then": {
+                        "required": ["kerberos"],
+                        "properties": {
+                          "host": {
+                            "description": "The FQDN of the domain controller, not an IP: it is the Kerberos SPN and the KDC of krb5.conf.",
+                            "pattern": "^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)+\\.?$",
+                            "not": { "pattern": "^[0-9.]+$" }
+                          },
+                          "kerberos": {
+                            "required": ["realm", "username"],
+                            "properties": { "realm": { "minLength": 1 }, "username": { "minLength": 1 } }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "provider": { "const": "pdns" } } },
+            "then": {
+              "required": ["pdns"],
+              "properties": { "pdns": { "required": ["server"], "properties": { "server": { "minLength": 1 } } } }
+            }
+          },
+          {
+            "if": { "properties": { "provider": { "const": "cloudflare" } } },
+            "then": {
+              "required": ["cloudflare"],
+              "properties": { "cloudflare": { "required": ["zoneID"], "properties": { "zoneID": { "minLength": 1 } } } }
+            }
+          },
+          {
+            "if": { "properties": { "provider": { "const": "google" } } },
+            "then": {
+              "required": ["google"],
+              "properties": { "google": { "required": ["project"], "properties": { "project": { "minLength": 1 } } } }
+            }
+          }
+        ]
+      }
+    }
   }
 }

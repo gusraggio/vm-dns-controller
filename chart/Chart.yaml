@@ -1,6 +1,6 @@
 apiVersion: v2
 name: harvester-vm-dns-controller
-description: A Helm chart for Harvester VM DNS Controller
+description: A Helm chart for Harvester VM DNS Controller, optionally with a dedicated ExternalDNS instance
 
 # A chart can be either an 'application' or a 'library' chart.
 #

@@ -1,0 +1,40 @@
+{{- if .Values.externalDNS.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+  labels:
+    {{- include "harvester-vm-dns-controller.externalDNS.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+# The rules of the upstream chart with only the crd source. The credentials come from the Secret through envFrom and a
+# volume, which need no RBAC.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+  labels:
+    {{- include "harvester-vm-dns-controller.externalDNS.labels" . | nindent 4 }}
+rules:
+- apiGroups: [ "externaldns.k8s.io" ]
+  resources: [ "dnsendpoints" ]
+  verbs: [ "get", "list", "watch" ]
+- apiGroups: [ "externaldns.k8s.io" ]
+  resources: [ "dnsendpoints/status" ]
+  verbs: [ "update" ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+  labels:
+    {{- include "harvester-vm-dns-controller.externalDNS.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "harvester-vm-dns-controller.externalDNS.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
