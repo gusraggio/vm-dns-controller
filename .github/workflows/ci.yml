@@ -78,6 +78,11 @@ jobs:
 
   chart:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # The Helm of klipper-helm, which renders the add-on: v0.9.14 on RKE2 v1.34 and v1.35,
+        # v0.13.3 on RKE2 v1.36 (Harvester main).
+        helm: [v3.19.5, v4.1.4]
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,14 +90,29 @@ jobs:
     - name: Set up Helm
       uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
-        version: v3.19.0
+        version: ${{ matrix.helm }}
 
-    # helm lint, schema rejections and checks of the render (RBAC, token, security context, resources).
-    # yq and jq come with the runner image.
+    # helm lint, schema and template rejections, and checks of the render (RBAC, token, security context,
+    # resources, ExternalDNS flags per provider). yq and jq come with the runner image.
     - name: Check the chart
       run: test/chart/check.sh
 
+    # On a v* tag, before publish pushes anything: the chart and addon.yaml carry the tag version without the v, and
+    # the chart deploys the image tag of values.yaml, or appVersion when it is empty, which must be the tag.
+    - name: Check the release versions
+      if: startsWith(github.ref, 'refs/tags/v')
+      run: |
+        version=$(yq .version chart/Chart.yaml)
+        [ "$version" = "${GITHUB_REF_NAME#v}" ] || { echo "chart/Chart.yaml version $version is not $GITHUB_REF_NAME without the v" >&2; exit 1; }
+        addon=addons/standalone/harvester-vm-dns-controller/addon.yaml
+        [ "$(yq .spec.version "$addon")" = "$version" ] || { echo "$addon spec.version is not $version" >&2; exit 1; }
+        image=$(yq '.image.tag // ""' chart/values.yaml)
+        [ -n "$image" ] || image=$(yq .appVersion chart/Chart.yaml)
+        [ "$image" = "$GITHUB_REF_NAME" ] || { echo "the chart deploys the image tag $image, not $GITHUB_REF_NAME" >&2; exit 1; }
+
+    # The alert rules do not depend on Helm: one run is enough.
     - name: Test the alert rules
+      if: strategy.job-index == 0
       run: test/promtool/run.sh
 
   image:
@@ -180,3 +200,44 @@ jobs:
           index:org.opencontainers.image.description=Publishes a DNS name for each opted-in Harvester VM through ExternalDNS
           index:org.opencontainers.image.source=https://github.com/gusraggio/vm-dns-controller
           index:org.opencontainers.image.licenses=Apache-2.0
+
+  # Publishes the chart from v* tags to the gh-pages branch, which GitHub Pages serves at
+  # https://gusraggio.github.io/vm-dns-controller (Pages is enabled on gh-pages once, by hand). It runs after the
+  # image of the tag is published, so that the chart never points at a missing image.
+  publish-chart:
+    if: github.repository == 'gusraggio/vm-dns-controller' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    # This job pushes gh-pages with its token, so checkout keeps it in .git/config.
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Helm
+      uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      with:
+        version: v3.19.5
+
+    # helm repo index --merge keeps every published entry as it is and adds the new one.
+    - name: Package the chart and publish it to gh-pages
+      run: |
+        helm package chart --destination "$RUNNER_TEMP/chart"
+        tgz=$(basename "$RUNNER_TEMP"/chart/*.tgz)
+        pages="$RUNNER_TEMP/gh-pages"
+        if git ls-remote --exit-code --heads origin gh-pages > /dev/null; then
+          git fetch --depth=1 origin gh-pages
+          git worktree add --detach "$pages" FETCH_HEAD
+        else
+          git worktree add --detach "$pages"
+          git -C "$pages" switch --orphan gh-pages
+        fi
+        # A published version is never replaced: installs and mirrors may already hold its digest.
+        [ ! -e "$pages/$tgz" ] || { echo "$tgz is already published" >&2; exit 1; }
+        helm repo index "$RUNNER_TEMP/chart" --url https://gusraggio.github.io/vm-dns-controller --merge "$pages/index.yaml"
+        cp "$RUNNER_TEMP/chart/$tgz" "$RUNNER_TEMP/chart/index.yaml" "$pages/"
+        git -C "$pages" add index.yaml "$tgz"
+        git -C "$pages" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+          commit -q -m "Publish $tgz"
+        git -C "$pages" push origin HEAD:refs/heads/gh-pages
