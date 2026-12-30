@@ -24,7 +24,7 @@ Disabling the add-on also removes ExternalDNS, and the records stay in the DNS s
   kubectl -n {{ .Release.Namespace }} scale deploy {{ include "harvester-vm-dns-controller.fullname" . }} --replicas=0
   kubectl delete dnsendpoints -A -l dns.harvesterhci.io/managed-by=vm-dns-controller
   # wait one interval ({{ $e.interval }}) and check that ExternalDNS deleted the records, then disable the add-on
-  kubectl -n {{ .Release.Namespace }} logs deploy/{{ $edns }} --since=5m | grep -i delete
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ $edns }} --since=5m | grep -i -E 'delet|remov'
 {{- else }}
 
 ExternalDNS not installed (externalDNS.enabled is false): bring your own, or set externalDNS.enabled,
