@@ -1,0 +1,17 @@
+apiVersion: v1
+entries:
+  harvester-vm-dns-controller:
+  - apiVersion: v2
+    appVersion: v0.2.0
+    created: "2026-12-30T14:38:03.693171659Z"
+    description: A Helm chart for Harvester VM DNS Controller, optionally with a dedicated
+      ExternalDNS instance
+    digest: de03b5e72a17628a1dae187ba3909399af372a30c95c764a4f21d62f072b4a8f
+    maintainers:
+    - name: gusraggio
+    name: harvester-vm-dns-controller
+    type: application
+    urls:
+    - https://gusraggio.github.io/vm-dns-controller/harvester-vm-dns-controller-0.2.0.tgz
+    version: 0.2.0
+generated: "2026-12-30T14:38:03.69227544Z"
