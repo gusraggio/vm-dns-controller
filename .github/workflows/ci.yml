@@ -81,8 +81,8 @@ jobs:
     strategy:
       matrix:
         # The Helm of klipper-helm, which renders the add-on: v0.9.14 on RKE2 v1.34 and v1.35,
-        # v0.13.3 on RKE2 v1.36 (Harvester main).
-        helm: [v3.19.5, v4.1.4]
+        # v0.13.3 on RKE2 v1.36, and v0.14.2 (Helm v4.3.3) on Harvester v1.10.0.
+        helm: [v3.19.5, v4.1.4, v4.3.3]
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
