@@ -94,7 +94,7 @@
   <circle class="num" cx="62" cy="596" r="10"/><text class="numt" x="62" y="600" text-anchor="middle" style="font-size:11px">1</text>
   <text class="b" x="82" y="601">A DNS server with dynamic updates (BIND, AD DNS…)</text>
   <circle class="num" cx="62" cy="628" r="10"/><text class="numt" x="62" y="632" text-anchor="middle" style="font-size:11px">2</text>
-  <text class="b" x="82" y="633">ExternalDNS pointed at that server</text>
+  <text class="b" x="82" y="633">ExternalDNS for that server: bundled or your own</text>
   <circle class="num" cx="62" cy="660" r="10"/><text class="numt" x="62" y="664" text-anchor="middle" style="font-size:11px">3</text>
   <text class="b" x="82" y="665">This add-on, with one zone: vms.example.com</text>
 
