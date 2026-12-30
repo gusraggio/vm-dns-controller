@@ -19,7 +19,7 @@ The controller does not run a DNS server and never talks to one. It runs as the 
 
 ## Status
 
-`main` is the development of v0.2.0, whose chart can install a dedicated ExternalDNS. v0.1.x (tags `v0.1.0` and `v0.1.1`, branch `release-0.1`) is the controller alone, and gets only fixes. To move from 0.1.x, see [Upgrading from 0.1.x](#upgrading-from-01x).
+v0.2.0 adds to the chart an optional ExternalDNS instance dedicated to the controller. v0.1.x (tags `v0.1.0` and `v0.1.1`, branch `release-0.1`) is the controller alone, and gets only fixes. To move from 0.1.x, see [Upgrading from 0.1.x](#upgrading-from-01x).
 
 The add-on is `experimental` and disabled by default. CI runs unit tests, envtest tests against a real kube-apiserver, and checks of the chart (with Helm 3 and Helm 4) and the alert rules. What is missing is automated testing on a real Harvester cluster: moving to `preview` requires end-to-end tests on a Harvester cluster and a scale test with 1,000 and 10,000 running VMs.
 
@@ -27,7 +27,7 @@ The behavior on a real cluster was checked by hand, once, on a Harvester v1.10.0
 
 The add-on with its bundled ExternalDNS was checked by hand with the rfc2136 provider and TSIG against BIND, and with PowerDNS (`pdns`). On Harvester v1.10.0, with BIND: the install, the records, a failed install, disable and enable, and reusing an owner. On k3s: BIND, PowerDNS (create, update and delete), the CRD with Helm 3 and Helm 4, a missing Secret and deleting the CRD. Untested: Active Directory (GSS-TSIG), rfc2136 without authentication and the cloud providers (`aws`, `cloudflare`, `azure`, `google`).
 
-CI publishes the controller image `ghcr.io/gusraggio/harvester-vm-dns-controller`. From each `v*` tag it also publishes the chart to the Helm repository `https://gusraggio.github.io/vm-dns-controller` (see [Install and configure](#install-and-configure)). No tag has published the chart yet: the first is `v0.2.0`.
+CI publishes the controller image `ghcr.io/gusraggio/harvester-vm-dns-controller`. From each `v*` tag it also publishes the chart to the Helm repository `https://gusraggio.github.io/vm-dns-controller` (see [Install and configure](#install-and-configure)). The first published chart is 0.2.0.
 
 With the bundled ExternalDNS the add-on runs two pods from two images: the controller and ExternalDNS (`registry.k8s.io/external-dns/external-dns:v0.24.0`). The ExternalDNS pod requests 10m CPU and 48Mi of memory and is limited to 256Mi. Those are starting values, not measured yet.
 

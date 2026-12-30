@@ -8,6 +8,6 @@ metadata:
 spec:
   enabled: false
   repo: https://gusraggio.github.io/vm-dns-controller
-  version: 0.0.0-dev
+  version: 0.2.0
   chart: harvester-vm-dns-controller
   valuesContent: ""
